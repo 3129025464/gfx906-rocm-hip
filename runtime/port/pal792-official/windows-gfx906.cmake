@@ -1,0 +1,17 @@
+# Independent initial cache for the Windows ROCm 10.2.0 ROCclr client of PAL 792.
+include("${CMAKE_CURRENT_LIST_DIR}/../windows-gfx906.cmake")
+if(DEFINED ENV{STRATA_ROCR_WKMI_LIB} AND NOT "$ENV{STRATA_ROCR_WKMI_LIB}" STREQUAL "")
+  file(TO_CMAKE_PATH "$ENV{STRATA_ROCR_WKMI_LIB}" wkmi)
+  file(STRINGS "${CMAKE_CURRENT_LIST_DIR}/../src/shared/amdgpu-windows-interop/wkmi/win/lib/wkmi.lib.dvc"
+       wkmi_record REGEX "md5:")
+  string(REGEX MATCH "[0-9a-f]+$" wkmi_expected "${wkmi_record}")
+  file(MD5 "${wkmi}" wkmi_actual)
+  if(NOT wkmi_actual STREQUAL wkmi_expected)
+    message(FATAL_ERROR "WKMI library does not match the AMD interop revision: ${wkmi}")
+  endif()
+  set(WKMI_LIB_PATH "${wkmi}" CACHE FILEPATH "AMD WKMI library" FORCE)
+  set(ROCCLR_ENABLE_HSA ON CACHE BOOL "Build AMD ROCr alongside the PAL backend" FORCE)
+endif()
+set(CMAKE_PROJECT_TOP_LEVEL_INCLUDES "${CMAKE_CURRENT_LIST_DIR}/Online.cmake" CACHE FILEPATH "Register the official-reference gfx906 adapter" FORCE)
+set(COMGR_DLL_NAME "amd_comgr0717.dll" CACHE STRING "COMGR 3.5 name in the gfx906 runtime" FORCE)
+set(STRATA_PAL792_SDK_COMGR_ALIAS ON CACHE BOOL "Isolate SDK COMGR from the gfx906 driver provider")

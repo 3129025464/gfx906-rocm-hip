@@ -1,0 +1,178 @@
+{
+  "bf16": [
+    {
+      "layout": "Ailk_Bljk",
+      "path": "aquavanjaram/gfx942_228cu/Equality/aquavanjaram_Cijk_Ailk_Bljk_BBS_BH_UserArgs.yaml",
+      "sha256": "2e204d62174bfa53d9b33ec3cfd7ce16d977b224c5636243d99fbb3d0a7c4a89"
+    },
+    {
+      "layout": "Alik_Bljk",
+      "path": "aldebaran/104CU/Equality/aldebaran_Cijk_Alik_Bljk_BBS_BH_UserArgs.yaml",
+      "sha256": "8c567aeb9ddb339b3e4d06d02fa3bb6f822c90f5f8903ac77d21712091f87f17"
+    },
+    {
+      "layout": "Ailk_Bjlk",
+      "path": "aquavanjaram/gfx942_228cu/Equality/aquavanjaram_Cijk_Ailk_Bjlk_BBS_BH_UserArgs.yaml",
+      "sha256": "8da8ac0c7a0113e96b693a519d52441ff1eb2840032e00920e67a2a5e3e82145"
+    },
+    {
+      "layout": "Alik_Bjlk",
+      "path": "aquavanjaram/gfx942/Equality/aquavanjaram_Cijk_Alik_Bjlk_BBS_BH_UserArgs.yaml",
+      "sha256": "8b696ed7d6adbe830c2d21ef1173291aea09c223247d344856d7e00a3e1d2796"
+    }
+  ],
+  "fused": [
+    {
+      "layout": "Ailk_Bljk",
+      "path": "aldebaran/110CU/Equality/aldebaran_Cijk_Ailk_Bljk_HHS_BH_Bias_HAH_SAV.yaml",
+      "sha256": "05e6a521012c86f3c01ec08226df791d52cde51bc6c6b5f4f6641ccd9c7f31dc"
+    },
+    {
+      "layout": "Alik_Bljk",
+      "path": "aldebaran/104CU/Equality/aldebaran_Cijk_Alik_Bljk_HHS_BH_Bias_HAH_SAV.yaml",
+      "sha256": "c65731e325eda6012da57b60febbf6522fd0cbc86eee23345125c7f3e7e0781d"
+    },
+    {
+      "layout": "Ailk_Bjlk",
+      "path": "aldebaran/104CU/GridBased/aldebaran_Cijk_Ailk_Bjlk_HHS_BH_Bias_HAH_SAV.yaml",
+      "sha256": "0e2aa881db78ea6046ed5f2178f217b774d86c5fb6f180fd8fc6c4f6f7bfa8cf"
+    },
+    {
+      "layout": "Alik_Bjlk",
+      "path": "aldebaran/104CU/GridBased/aldebaran_Cijk_Alik_Bjlk_HHS_BH_Bias_HAH_SAV.yaml",
+      "sha256": "c572929951b13450b89ac0ad705fc8d84ff4488ced9139adc3d7eab5598acba7"
+    }
+  ],
+  "grouped": [
+    {
+      "layout": "Ailk_Bljk",
+      "path": "aldebaran/110CU/GridBased/aldebaran_Cijk_Ailk_Bljk_HHS_BH_GG.yaml",
+      "sha256": "b6ea99972bb17a8c903abf9586e7b4d690045f05129f34fdcfb5e68dbf939045"
+    },
+    {
+      "layout": "Alik_Bljk",
+      "path": "aldebaran/110CU/GridBased/aldebaran_Cijk_Alik_Bljk_HHS_BH_GG.yaml",
+      "sha256": "9ace8e2741f653a42bed3e93c82c39418c653bffc725459a37583569f4d51b37"
+    },
+    {
+      "layout": "Ailk_Bjlk",
+      "path": "aldebaran/110CU/GridBased/aldebaran_Cijk_Ailk_Bjlk_HHS_BH_GG.yaml",
+      "sha256": "8e3bd29eef3e190cf8d080b401c3c5686feebb5fa4d5b6f5311af63d036aba86"
+    },
+    {
+      "layout": "Alik_Bjlk",
+      "path": "aldebaran/110CU/GridBased/aldebaran_Cijk_Alik_Bjlk_HHS_BH_GG.yaml",
+      "sha256": "ada9edda1c57271ed8fb514d87d3528ccd11a9bf52b7287edc426dc143f7909e"
+    }
+  ],
+  "f16f32": [
+    {
+      "layout": "Ailk_Bljk",
+      "path": "aldebaran/110CU/Equality/aldebaran_Cijk_Ailk_Bljk_HSS_BH.yaml",
+      "sha256": "89e3001807fd7a558439ab3fd8244b274216e7df9a799ea10b8698e18147a187"
+    },
+    {
+      "layout": "Alik_Bljk",
+      "path": "aldebaran/110CU/GridBased/aldebaran_Cijk_Alik_Bljk_HSS_BH_Bias_HAH_SAV.yaml",
+      "sha256": "9ad5d0301b7960f81d50c559f8c7255e80cf663550c3df0048e65cb39f168aa4"
+    },
+    {
+      "layout": "Ailk_Bjlk",
+      "path": "aldebaran/110CU/GridBased/aldebaran_Cijk_Ailk_Bjlk_HSS_BH_Bias_HAH_SAV.yaml",
+      "sha256": "b6ad81577e482aebaff6efb70c5e4d28087ab345004403c2212f0ccb42a27dff"
+    },
+    {
+      "layout": "Alik_Bjlk",
+      "path": "aldebaran/110CU/GridBased/aldebaran_Cijk_Alik_Bjlk_HSS_BH_Bias_HAH_SAV.yaml",
+      "sha256": "bd96b5da4fd11110462cee21de2d1ad33bf3f6883aba8f19cef7dcb20da7822a"
+    }
+  ],
+  "bf16f32": [
+    {
+      "layout": "Ailk_Bljk",
+      "path": "aldebaran/110CU/GridBased/aldebaran_Cijk_Ailk_Bljk_BSS_BH_Bias_HA_S_UserArgs.yaml",
+      "sha256": "260a215b69d85d3c053e65fa2a4b294d49e79bd090da9588a50a669078ac38dc"
+    },
+    {
+      "layout": "Alik_Bljk",
+      "path": "aldebaran/110CU/GridBased/aldebaran_Cijk_Alik_Bljk_BSS_BH_Bias_HA_S_UserArgs.yaml",
+      "sha256": "127a71afa46e08cce64f476d4eace81cec051a5c1eb8d358527ff21bc661c3bb"
+    },
+    {
+      "layout": "Ailk_Bjlk",
+      "path": "aldebaran/110CU/GridBased/aldebaran_Cijk_Ailk_Bjlk_BSS_BH_Bias_HA_S_UserArgs.yaml",
+      "sha256": "16a0198dfe15bdac986bad76f82de1900247cfdaeee8b3acf18b6aec0391fb62"
+    },
+    {
+      "layout": "Alik_Bjlk",
+      "path": "aldebaran/110CU/GridBased/aldebaran_Cijk_Alik_Bjlk_BSS_BH_Bias_HA_S_UserArgs.yaml",
+      "sha256": "c8dc8cfd6ee5c28278efed459edbf14881d94f39fd8676c0636185a4ed9f93bd"
+    }
+  ],
+  "f64": [
+    {
+      "layout": "Ailk_Bljk",
+      "path": "aldebaran/110CU/GridBased/aldebaran_Cijk_Ailk_Bljk_DB_UserArgs.yaml",
+      "sha256": "c7b07b574b54c6ecf4fca738159cf5c9e56c3fa0fdab9cc59d2be35815145db5"
+    },
+    {
+      "layout": "Alik_Bljk",
+      "path": "aldebaran/110CU/GridBased/aldebaran_Cijk_Alik_Bljk_DB_UserArgs.yaml",
+      "sha256": "6250ce2cc0b4fa6238900d21896510c89b6098350a6eec6456476f496a0e1804"
+    },
+    {
+      "layout": "Ailk_Bjlk",
+      "path": "aldebaran/110CU/GridBased/aldebaran_Cijk_Ailk_Bjlk_DB_UserArgs.yaml",
+      "sha256": "6f23820e28fa038628f73be7d606d4a12851ac981ca79a34c3cf30f39ad84c48"
+    },
+    {
+      "layout": "Alik_Bjlk",
+      "path": "aldebaran/110CU/GridBased/aldebaran_Cijk_Alik_Bjlk_DB_UserArgs.yaml",
+      "sha256": "fbd31803c1dae1a4d7a2103cebe5cde9add8a83d882e7dedcd50c654b490ab2a"
+    }
+  ],
+  "i8i32": [
+    {
+      "layout": "Ailk_Bljk",
+      "path": "aldebaran/104CU/GridBased/aldebaran_Cijk_Ailk_Bljk_I8II_BH_UserArgs.yaml",
+      "sha256": "f058169ef42a51780e4f18954edf96cd24dda6462fe1d2ad03ca7f062d532ad6"
+    },
+    {
+      "layout": "Alik_Bljk",
+      "path": "aldebaran/104CU/GridBased/aldebaran_Cijk_Alik_Bljk_I8II_BH_UserArgs.yaml",
+      "sha256": "6f7a67c545779b50fedca1725f70a2b887a17dd6f085644efcfdcff0674bee91"
+    },
+    {
+      "layout": "Ailk_Bjlk",
+      "path": "aldebaran/104CU/GridBased/aldebaran_Cijk_Ailk_Bjlk_I8II_BH_UserArgs.yaml",
+      "sha256": "b388452d66e8a5aeafbe39a8cb2de25bab92296c0c381a053c84d107ddeff036"
+    },
+    {
+      "layout": "Alik_Bjlk",
+      "path": "aldebaran/104CU/GridBased/aldebaran_Cijk_Alik_Bjlk_I8II_BH_UserArgs.yaml",
+      "sha256": "1d2e092735ca1b9988e1350fc49bd0d8c4735e2c84aa8b40e3174064369463c7"
+    }
+  ],
+  "i8i8": [
+    {
+      "layout": "Ailk_Bljk",
+      "path": "aldebaran/104CU/GridBased/aldebaran_Cijk_Ailk_Bljk_I8BH_UserArgs.yaml",
+      "sha256": "b89bb59acb5b9b91ffd60445a3debd6d90b0e175a4c4b2d3846776d1fecf4afd"
+    },
+    {
+      "layout": "Alik_Bljk",
+      "path": "aldebaran/104CU/GridBased/aldebaran_Cijk_Alik_Bljk_I8BH_UserArgs.yaml",
+      "sha256": "dd369288726916a2c5c5a270a382035e15ef8e28080a9ef90b0871012d46b084"
+    },
+    {
+      "layout": "Ailk_Bjlk",
+      "path": "aldebaran/104CU/GridBased/aldebaran_Cijk_Ailk_Bjlk_I8BH_UserArgs.yaml",
+      "sha256": "131c0c9742a098f0443212e2267d39ef5f279a82e4581cc1d6848313f69bf0bf"
+    },
+    {
+      "layout": "Alik_Bjlk",
+      "path": "aldebaran/104CU/GridBased/aldebaran_Cijk_Alik_Bjlk_I8BH_UserArgs.yaml",
+      "sha256": "fbb9684bdbf1dd69a2ba0064a53069e19cb8f93575c2ce161344846485fad42b"
+    }
+  ]
+}

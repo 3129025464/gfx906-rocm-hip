@@ -1,0 +1,754 @@
+diff --git a/projects/rocr-runtime/CMakeLists.txt b/projects/rocr-runtime/CMakeLists.txt
+--- a/projects/rocr-runtime/CMakeLists.txt
++++ b/projects/rocr-runtime/CMakeLists.txt
+@@ -268,7 +268,9 @@
+ 
+ # RPM package specific variables
+ set(EL7_DISTRO "FALSE")
+-Checksetel7(EL7_DISTRO)
++if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
++  Checksetel7(EL7_DISTRO)
++endif()
+ set(CPACK_RPM_BINARY_PACKAGE_NAME "hsa-rocr")
+ # Since we changed the package name to match RPM specs, take care of older builds that had -dev installed
+ # Also cover the fact that this now replaces the old binary package hsakmt-roct
+diff --git a/projects/rocr-runtime/libhsakmt/CMakeLists.txt b/projects/rocr-runtime/libhsakmt/CMakeLists.txt
+--- a/projects/rocr-runtime/libhsakmt/CMakeLists.txt
++++ b/projects/rocr-runtime/libhsakmt/CMakeLists.txt
+@@ -382,7 +382,8 @@
+       set(WKMI_SRC_BUILD OFF CACHE INTERNAL "wkmi is built from source")
+       message(STATUS "Using pre-built wkmi.lib (set WKMI_SRC_DIR to build from source)")
+       set(WKMI_INCLUDE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../../../shared/amdgpu-windows-interop/wkmi)
+-      set(WKMI_LIB_PATH ${WKMI_INCLUDE_DIR}/win/lib/wkmi.lib)
++      set(WKMI_LIB_PATH "${WKMI_INCLUDE_DIR}/win/lib/wkmi.lib" CACHE FILEPATH
++          "AMD WKMI static library matching the selected Windows interop headers")
+       target_include_directories(${HSAKMT_TARGET} PUBLIC
+         $<BUILD_INTERFACE:${WKMI_INCLUDE_DIR}>
+         $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}/hsakmt/wkmi>)
+diff --git a/projects/rocr-runtime/libhsakmt/include/impl/wddm/device.h b/projects/rocr-runtime/libhsakmt/include/impl/wddm/device.h
+--- a/projects/rocr-runtime/libhsakmt/include/impl/wddm/device.h
++++ b/projects/rocr-runtime/libhsakmt/include/impl/wddm/device.h
+@@ -103,12 +103,6 @@
+ 
+ class WDDMDevice {
+ public:
+-  enum device_init_result {
+-    kDeviceSuccess = 0,
+-    kDeviceSkipped = 1,
+-    kDeviceFailed = 2,
+-  };
+-
+   static constexpr size_t GpuMemoryChunkSize = 2 * (1ULL << 30);   // 2 GB
+   static constexpr uint32_t kNumberOfHsaEvents = 1024;   //!< Note: may change in the future to 8K, KMD should define it
+   static constexpr uint32_t kAqlPayloadId = 1 << 24;
+@@ -246,7 +240,8 @@
+   uint32_t RegisterEvent(uint32_t type, HANDLE event_handle, uint64_t* mailbox);
+   bool UnregisterEvent(uint32_t event_id, HANDLE event_handle);
+   static HSAKMT_STATUS WaitOnMultipleEvents(HsaEvent* events[], uint32_t num_elems, bool wait_all, uint32_t msec);
+-  device_init_result InitStatus() const { return init_status_; }
++  NTSTATUS InitStatus() const { return init_status_; }
++  bool IsSkipped() const { return skipped_; }
+   uint32_t GbAddrConfig() const { return device_info_.gb_addr_config; }
+ 
+   // Debugger support
+@@ -262,9 +257,9 @@
+                       uint64_t debug_memory_size, uint32_t num_xcc,
+                       volatile HSAint64* error_reason, HSAuint32 error_event_id);
+   void DestroyDeviceInfo(void);
+-  bool CreateDevice(void);
++  NTSTATUS CreateDevice(void);
+   bool DestroyDevice(void);
+-  bool CreatePagingQueue(void);
++  NTSTATUS CreatePagingQueue(void);
+   bool DestroyPagingQueue(void);
+   void *Lock(D3DKMT_HANDLE handle);
+   bool Unlock(D3DKMT_HANDLE handle);
+@@ -286,9 +281,9 @@
+ 
+   D3DKMT_HANDLE adapter_;
+   LUID adapter_luid_;
+-  D3DKMT_HANDLE device_;
+-
+-  D3DKMT_HANDLE page_queue_;
++  D3DKMT_HANDLE device_ = 0;
++
++  D3DKMT_HANDLE page_queue_ = 0;
+   D3DKMT_HANDLE page_syncobj_;
+   uint64_t *page_fence_addr_;
+   std::atomic<uint64_t> page_fence_value_;
+@@ -303,10 +298,11 @@
+   uint32_t cmdbuf_aql_merge_limit_ = kMaxAqlFrameNum;
+   uint32_t node_id_;
+   // device info
+-  Wkmi::DeviceInfo device_info_;
++  Wkmi::DeviceInfo device_info_{};
+   std::vector<struct SegmentInfo> segment_infos_;
+   //CmdUtil cmd_util;
+-  device_init_result init_status_;
++  NTSTATUS init_status_;
++  bool skipped_ = false;
+ 
+   // GPU events fields
+   uint64_t base_mailbox_va_ = 0;  //!< GPU VA returned by KMD for all mailboxes
+diff --git a/projects/rocr-runtime/libhsakmt/src/dxg/queues.cpp b/projects/rocr-runtime/libhsakmt/src/dxg/queues.cpp
+--- a/projects/rocr-runtime/libhsakmt/src/dxg/queues.cpp
++++ b/projects/rocr-runtime/libhsakmt/src/dxg/queues.cpp
+@@ -66,7 +66,7 @@
+   HsaEvent *Event,
+   HsaQueueResource *QueueResource) {
+ 
+-  return hsaKmtCreateQueueV2(NodeId, Type, QueuePercentage, Priority, 0,
++  return hsaKmtCreateQueueV2(NodeId, Type, QueuePercentage, Priority, SdmaEngineId,
+     QueueAddress, QueueSizeInBytes, 0, Event,
+     QueueResource);
+ }
+@@ -81,8 +81,6 @@
+ 					     HSAuint64 MetaDataPrefetchSizeInBytes,
+ 					     HsaEvent *Event,
+ 					     HsaQueueResource *QueueResource) {
+-  HSAKMT_STATUS result;
+-
+   CHECK_DXG_OPEN();
+ 
+ #if defined(__linux__)
+@@ -100,12 +98,23 @@
+       Priority > HSA_QUEUE_PRIORITY_MAXIMUM)
+     return HSAKMT_STATUS_INVALID_PARAMETER;
+ 
+-  if (MetaDataPrefetchSizeInBytes) {
++  if (!QueueResource || !QueueAddress || !QueueSizeInBytes || MetaDataPrefetchSizeInBytes) {
+     return HSAKMT_STATUS_INVALID_PARAMETER;
+   }
+ 
+   wsl::thunk::WDDMDevice *device_ = get_wddmdev(NodeId);
+-  assert(device_);
++  if (!device_)
++    return HSAKMT_STATUS_INVALID_PARAMETER;
++
++  const uint32_t sdma_index = Type == HSA_QUEUE_SDMA_BY_ENG_ID ? SdmaEngineId : 0;
++  if (Type != HSA_QUEUE_COMPUTE_AQL) {
++    if (Type != HSA_QUEUE_SDMA && Type != HSA_QUEUE_SDMA_BY_ENG_ID)
++      return HSAKMT_STATUS_NOT_SUPPORTED;
++    if (!device_->NumSdmaEngine())
++      return HSAKMT_STATUS_NOT_SUPPORTED;
++    if (sdma_index >= device_->NumSdmaEngine())
++      return HSAKMT_STATUS_INVALID_PARAMETER;
++  }
+ 
+   if (queue_acquire_buffer(QueueAddress) == false)
+     return HSAKMT_STATUS_INVALID_PARAMETER;
+@@ -131,8 +140,8 @@
+   } break;
+   case HSA_QUEUE_SDMA:
+   case HSA_QUEUE_SDMA_BY_ENG_ID: {
+-    pr_debug("create sdma queue in engine %d\n", SdmaEngineId);
+-    uint32_t queue_engine = device_->GetSdmaEngine(0); // TODO: SdmaEngineId
++    uint32_t queue_engine = device_->GetSdmaEngine(sdma_index);
++    pr_debug("create sdma queue on index %u, scheduling engine %u\n", sdma_index, queue_engine);
+     bool use_hws = device_->IsHwsEnabled(queue_engine);
+     auto queue_ = new wsl::thunk::SDMAQueue(
+ 		device_, QueueAddress, QueueSizeInBytes,
+@@ -143,10 +152,8 @@
+     QueueResource->Queue_read_ptr_aql = queue_->GetRingRptr();
+   } break;
+   default:
+-    assert(false);
+-    QueueResource->QueueId = 0;
+-    QueueResource->Queue_DoorBell = nullptr;
+-    break;
++    queue_release_buffer(QueueAddress);
++    return HSAKMT_STATUS_NOT_SUPPORTED;
+   }
+ 
+   return HSAKMT_STATUS_SUCCESS;
+@@ -172,11 +179,10 @@
+   CHECK_DXG_OPEN();
+ 
+   auto queue_ = reinterpret_cast<wsl::thunk::WDDMQueue *>(QueueId);
++  if (!queue_)
++    return HSAKMT_STATUS_INVALID_PARAMETER;
++
+   void *QueueAddress = queue_->GetHsaQueueAddr();
+-
+-  if (!queue_)
+-    return HSAKMT_STATUS_INVALID_PARAMETER;
+-
+   delete queue_;
+   queue_release_buffer(QueueAddress);
+   return HSAKMT_STATUS_SUCCESS;
+@@ -245,12 +251,12 @@
+                                             HSAuint32 *firstGWS) {
+   CHECK_DXG_OPEN();
+ 
+-  auto queue_ = reinterpret_cast<wsl::thunk::ComputeQueue *>(QueueId);
+-  if (!queue_)
+-    return HSAKMT_STATUS_INVALID_PARAMETER;
+-
+-  assert(false);
+-  return HSAKMT_STATUS_SUCCESS;
++  if (!QueueId)
++    return HSAKMT_STATUS_INVALID_PARAMETER;
++
++  // WKMI reports the hardware GWS count, but exposes no queue reservation.
++  // Only a successful reservation may publish firstGWS to the HSA runtime.
++  return HSAKMT_STATUS_NOT_SUPPORTED;
+ }
+ 
+ HSAKMT_STATUS HSAKMTAPI hsaKmtQueueRingDoorbell(HSA_QUEUEID QueueId, uint64_t value) {
+diff --git a/projects/rocr-runtime/libhsakmt/src/dxg/topology.cpp b/projects/rocr-runtime/libhsakmt/src/dxg/topology.cpp
+--- a/projects/rocr-runtime/libhsakmt/src/dxg/topology.cpp
++++ b/projects/rocr-runtime/libhsakmt/src/dxg/topology.cpp
+@@ -843,7 +843,12 @@
+   }
+   dxg_topology->wdevices_.clear();
+ 
+-  WDDMCreateDevices(dxg_topology->wdevices_);
++  dxg_topology->num_sysfs_nodes = 0;
++  const NTSTATUS status = WDDMCreateDevices(dxg_topology->wdevices_);
++  if (status != STATUS_SUCCESS) {
++    pr_err("WDDM adapter enumeration failed: 0x%08x\n", static_cast<uint32_t>(status));
++    return status == STATUS_NO_MEMORY ? HSAKMT_STATUS_NO_MEMORY : HSAKMT_STATUS_ERROR;
++  }
+   const auto num_adapters = static_cast<uint32_t>(dxg_topology->wdevices_.size());
+   if (num_adapters == 0) {
+     pr_err("No WDDM adapters found.\n");
+diff --git a/projects/rocr-runtime/libhsakmt/src/dxg/wddm/device.cpp b/projects/rocr-runtime/libhsakmt/src/dxg/wddm/device.cpp
+--- a/projects/rocr-runtime/libhsakmt/src/dxg/wddm/device.cpp
++++ b/projects/rocr-runtime/libhsakmt/src/dxg/wddm/device.cpp
+@@ -43,6 +43,7 @@
+ #include <cinttypes>
+ #include <algorithm>
+ #include <bitset>
++#include <new>
+ 
+ #if defined(__linux__)
+ #include <sys/mman.h>
+@@ -65,10 +66,19 @@
+ namespace thunk {
+ 
+ WDDMDevice::WDDMDevice(D3DKMT_HANDLE adapter, LUID adapter_luid, uint32_t node_id)
+-  : adapter_(adapter), adapter_luid_(adapter_luid), node_id_(node_id), init_status_(kDeviceSuccess) {
+-  memset(&device_info_, 0, sizeof(device_info_));
+-
+-  NTSTATUS ret = ParseDeviceInfo();
++  : adapter_(adapter), adapter_luid_(adapter_luid), node_id_(node_id) {
++  init_status_ = ParseDeviceInfo();
++  if (init_status_ != STATUS_SUCCESS) {
++    // WKMI may reject an unsupported IP after filling the identity fields.
++    // EngineOrdinal needs a fully initialized adapter_info and scheduler map.
++    pr_rocr_info("WKMI adapter parse status=0x%08" PRIx32 " family=0x%" PRIx32
++                 " pci_id=0x%" PRIx32 " gfx=%d.%d.%d kmd=%" PRIu32 "\n",
++                 static_cast<uint32_t>(init_status_), device_info_.family, device_info_.device_id,
++                 device_info_.major, device_info_.minor, device_info_.stepping,
++                 device_info_.kmd_version);
++    skipped_ = init_status_ == STATUS_OBJECT_NAME_NOT_FOUND || init_status_ == STATUS_REVISION_MISMATCH;
++    return;
++  }
+   pr_rocr_info("kmd_version:%" PRIu32 "\n", device_info_.kmd_version);
+   device_info_.hwsInfo.hwsMask.aql_queue &= !dxg_runtime->use_pm4_;
+   // The KMD only accepts PM4 packets on COMPUTE0, but wkmi defaults compute_schedid
+@@ -88,18 +98,6 @@
+            device_info_.hwsInfo.hwsMask.computeHwsEnabled,
+            (uint64_t)dxg_runtime->use_pm4_, device_info_.compute_schedid);
+ 
+-  if (ret == STATUS_OBJECT_NAME_NOT_FOUND || ret == STATUS_REVISION_MISMATCH) {
+-    // Skip adapter
+-    // Registry info not found (adapter may not support AMD GPU),
+-    // Or GFX IP version is not supported.
+-    init_status_ = kDeviceSkipped;
+-    return;
+-  }
+-  if (ret != STATUS_SUCCESS) {
+-    init_status_ = kDeviceFailed;
+-    return;
+-  }
+-
+   if (device_info_.max_scratch_slots_per_cu == 0)
+     device_info_.max_scratch_slots_per_cu = 32;
+ 
+@@ -109,16 +107,21 @@
+   else
+     pr_rocr_info("WDDM version: unknown\n");
+ 
+-  CreateDevice();
++  init_status_ = CreateDevice();
++  if (init_status_ != STATUS_SUCCESS)
++    return;
+   SetPowerOptimization(false);
+-  CreatePagingQueue();
++  init_status_ = CreatePagingQueue();
++  if (init_status_ != STATUS_SUCCESS)
++    return;
+   InitCmdbufInfo();
+   QuerySegmentInfo();
+ }
+ 
+ WDDMDevice::~WDDMDevice() {
+-  if (init_status_ == kDeviceSuccess ) {
++  if (page_queue_)
+     DestroyPagingQueue();
++  if (device_) {
+     SetPowerOptimization(true);
+     DestroyDevice();
+   }
+@@ -167,6 +170,7 @@
+     ret = DXCORE_CALL(D3DKMTQueryStatistics(&segQuery));
+     if (ret != STATUS_SUCCESS) {
+       pr_err("Failed to query segment %u info\n", i);
++      segment_infos_.clear();
+       return false;
+     }
+ 
+@@ -360,18 +364,17 @@
+   return HSA_STATUS_SUCCESS;
+ }
+ 
+-bool WDDMDevice::CreateDevice(void) {
++NTSTATUS WDDMDevice::CreateDevice(void) {
+   D3DKMT_CREATEDEVICE args = {0};
+   args.hAdapter = adapter_;
+ 
+   NTSTATUS ret = DXCORE_CALL(D3DKMTCreateDevice(&args));
+   if (ret == STATUS_SUCCESS) {
+     device_ = args.hDevice;
+-    return true;
+-  }
+-
+-  pr_err("fail %x\n", ret);
+-  return false;
++  } else {
++    pr_err("D3DKMTCreateDevice failed: %x\n", ret);
++  }
++  return ret;
+ }
+ 
+ bool WDDMDevice::DestroyDevice(void) {
+@@ -386,7 +389,7 @@
+   return false;
+ }
+ 
+-bool WDDMDevice::CreatePagingQueue(void) {
++NTSTATUS WDDMDevice::CreatePagingQueue(void) {
+   D3DKMT_CREATEPAGINGQUEUE args = {0};
+   args.hDevice = device_;
+   args.Priority = D3DDDI_PAGINGQUEUE_PRIORITY_NORMAL;
+@@ -397,11 +400,10 @@
+     page_syncobj_ = args.hSyncObject;
+     page_fence_addr_ = (uint64_t *)args.FenceValueCPUVirtualAddress;
+     page_fence_value_ = 0;
+-    return true;
+-  }
+-
+-  pr_err("fail %x\n", ret);
+-  return false;
++  } else {
++    pr_err("D3DKMTCreatePagingQueue failed: %x\n", ret);
++  }
++  return ret;
+ }
+ 
+ bool WDDMDevice::DestroyPagingQueue(void) {
+@@ -422,7 +424,8 @@
+ 
+   priv_size = Wkmi::GetPowerOptPrivDataSize();
+   priv_data = malloc(priv_size);
+-  assert(priv_data);
++  if (!priv_data)
++    return;
+   memset(priv_data, 0, priv_size);
+   Wkmi::FillinPowerOptPrivData(priv_data, restore);
+ 
+@@ -791,7 +794,7 @@
+     return STATUS_SUCCESS;
+   }
+ 
+-  D3DKMT_ADAPTERINFO *info = new D3DKMT_ADAPTERINFO[args.NumAdapters];
++  D3DKMT_ADAPTERINFO *info = new (std::nothrow) D3DKMT_ADAPTERINFO[args.NumAdapters];
+   if (!info)
+     return STATUS_NO_MEMORY;
+ 
+@@ -817,19 +820,22 @@
+     supported = Wkmi::QueryAdapterSupported(query.DeviceIds.DeviceID);
+ 
+     if (supported) {
+-      auto device = new WDDMDevice(
+-        info[i].hAdapter, info[i].AdapterLuid, devices.size() + 1);
+-      if (!device)
++      auto device = new (std::nothrow) WDDMDevice(
++        info[i].hAdapter, info[i].AdapterLuid, devices.size() + CpuNodes());
++      if (!device) {
++        ret = STATUS_NO_MEMORY;
+         goto err_out1;
++      }
+ 
+       // Check if device initialization succeeded
+-      if (device->InitStatus() != WDDMDevice::kDeviceSuccess) {
+-        if (device->InitStatus() == WDDMDevice::kDeviceSkipped) {
++      if (device->InitStatus() != STATUS_SUCCESS) {
++        if (device->IsSkipped()) {
+           delete device;
+           continue;
+         }
+         // For other errors, fail
+-        pr_info("Failed to initialize device for adapter %d\n", i);
++        ret = device->InitStatus();
++        pr_info("Failed to initialize device for adapter %d: %x\n", i, ret);
+         delete device;
+         goto err_out1;
+       }
+@@ -845,6 +851,7 @@
+  err_out1:
+   for (auto &device : devices)
+     delete device;
++  devices.clear();
+  err_out0:
+   delete[] info;
+   return ret;
+diff --git a/projects/rocr-runtime/runtime/hsa-runtime/CMakeLists.txt b/projects/rocr-runtime/runtime/hsa-runtime/CMakeLists.txt
+--- a/projects/rocr-runtime/runtime/hsa-runtime/CMakeLists.txt
++++ b/projects/rocr-runtime/runtime/hsa-runtime/CMakeLists.txt
+@@ -110,7 +110,7 @@
+   message(STATUS "Found AMDCUID header: ${AMDCUID_INCLUDE_DIR}")
+   set(AMDCUID_FOUND TRUE)
+ else()
+-  message(WARNING "AMDCUID Library not found")
++  message(STATUS "AMDCUID support disabled because the optional library is unavailable")
+   set(AMDCUID_FOUND FALSE)
+ endif()
+ 
+@@ -214,6 +214,11 @@
+ endif()
+ 
+ target_compile_options(${CORE_RUNTIME_TARGET} PRIVATE ${HSA_CXX_FLAGS})
++if(MSVC)
++  target_compile_options(${CORE_RUNTIME_TARGET} PRIVATE
++    "$<$<COMPILE_LANGUAGE:C,CXX>:/source-charset:utf-8>"
++    "$<$<COMPILE_LANGUAGE:C,CXX>:/execution-charset:utf-8>")
++endif()
+ #target_link_options not available prior to CMake 3.13
+ set_property(TARGET ${CORE_RUNTIME_TARGET} PROPERTY LINK_FLAGS ${HSA_SHARED_LINK_FLAGS})
+ ##  -------------------------  End Compiler and Linker options ----------------------------
+diff --git a/projects/rocr-runtime/runtime/hsa-runtime/core/inc/amd_filter_device.h b/projects/rocr-runtime/runtime/hsa-runtime/core/inc/amd_filter_device.h
+--- a/projects/rocr-runtime/runtime/hsa-runtime/core/inc/amd_filter_device.h
++++ b/projects/rocr-runtime/runtime/hsa-runtime/core/inc/amd_filter_device.h
+@@ -151,6 +151,9 @@
+   /// enumeration index or its UUID value. It is possible for the
+   /// list to have no tokens i.e. user has selected zero devices
+   void BuildRvdTokenList();
++  // Apply the same visibility and ordering to a backend's enumerated GPU UUIDs.
++  static std::vector<size_t> SelectFromDeviceUuids(const std::string& value,
++                                                   std::vector<std::string> uuids);
+ 
+   /// @brief Build the list of Gpu device UUIDs as enumerated by ROCt
+   ///
+@@ -201,6 +204,7 @@
+ #endif
+ 
+  private:
++  void BuildRvdTokenList(const std::string& value);
+   /// @brief List of tokens specified by user to select and reorder
+   std::vector<std::string> rvdTokenList_;
+ 
+diff --git a/projects/rocr-runtime/runtime/hsa-runtime/core/runtime/amd_filter_device.cpp b/projects/rocr-runtime/runtime/hsa-runtime/core/runtime/amd_filter_device.cpp
+--- a/projects/rocr-runtime/runtime/hsa-runtime/core/runtime/amd_filter_device.cpp
++++ b/projects/rocr-runtime/runtime/hsa-runtime/core/runtime/amd_filter_device.cpp
+@@ -71,8 +71,11 @@
+ }
+ 
+ void RvdFilter::BuildRvdTokenList() {
++  BuildRvdTokenList(core::Runtime::runtime_singleton_->flag().visible_gpus());
++}
++
++void RvdFilter::BuildRvdTokenList(const std::string& envVal) {
+   // Determine if user has chosen ZERO devices to be surfaced
+-  const std::string& envVal = core::Runtime::runtime_singleton_->flag().visible_gpus();
+   if (envVal.empty()) {
+     return;
+   }
+@@ -86,6 +89,18 @@
+     token = trim(token);
+     rvdTokenList_.push_back(token);
+   }
++}
++
++std::vector<size_t> RvdFilter::SelectFromDeviceUuids(const std::string& value,
++                                                    std::vector<std::string> uuids) {
++  RvdFilter filter;
++  filter.BuildRvdTokenList(value);
++  filter.devUuidList_ = std::move(uuids);
++  std::vector<size_t> order(filter.BuildUsrDeviceList());
++  for (const auto& [index, rank] : filter.usrDeviceList_) {
++    order[rank] = index;
++  }
++  return order;
+ }
+ 
+ void RvdFilter::BuildDeviceUuidList(const std::vector<HsaNodeProperties>& node_props) {
+@@ -159,6 +174,8 @@
+   for (uint32_t idx = 0; idx < loopCnt; idx++) {
+     // User token to be evaluated as UUID or device index
+     std::string& token = rvdTokenList_[idx];
++    if (token.empty())
++      break;
+ 
+     // Token encodes a UUID valaue
+     if (token.at(0) == 'G') {
+diff --git a/projects/rocr-runtime/runtime/hsa-runtime/core/runtime/blit_shaders/CMakeLists.txt b/projects/rocr-runtime/runtime/hsa-runtime/core/runtime/blit_shaders/CMakeLists.txt
+--- a/projects/rocr-runtime/runtime/hsa-runtime/core/runtime/blit_shaders/CMakeLists.txt
++++ b/projects/rocr-runtime/runtime/hsa-runtime/core/runtime/blit_shaders/CMakeLists.txt
+@@ -76,11 +76,9 @@
+ 	COMMENT "BUILDING bitcode for ${OUTPUT_FILE}..."
+ 	VERBATIM)
+ 
+-	separate_arguments(OBJCOPY_ARG_LIST UNIX_COMMAND "--dump-section=.text=${OUTPUT_FILE} ${CODE_OBJECT}")
+-
+ 	# Add custom command to extract binary from the bitcode
+ 	add_custom_command(OUTPUT ${OUTPUT_FILE}
+-	COMMAND llvm-objcopy ${OBJCOPY_ARG_LIST}
++	COMMAND llvm-objcopy --only-section=.text -O binary "${CODE_OBJECT}" "${OUTPUT_FILE}"
+ 	DEPENDS ${CODE_OBJECT} llvm-objcopy
+ 	COMMENT "Extracting binary for ${OUTPUT_FILE}..."
+ 	VERBATIM)
+diff --git a/projects/rocr-runtime/runtime/hsa-runtime/core/runtime/runtime.cpp b/projects/rocr-runtime/runtime/hsa-runtime/core/runtime/runtime.cpp
+--- a/projects/rocr-runtime/runtime/hsa-runtime/core/runtime/runtime.cpp
++++ b/projects/rocr-runtime/runtime/hsa-runtime/core/runtime/runtime.cpp
+@@ -2878,8 +2878,8 @@
+   svm_profile_.reset(new AMD::SvmProfileControl);
+ #else
+   if (!flag_.svm_profile().empty()) {
+-    debug_warning("HSA_SVM_PROFILE=%s is only supported on Linux; ignoring.",
+-                  flag_.svm_profile().c_str());
++    debug_print("Warning: HSA_SVM_PROFILE=%s is only supported on Linux; ignoring.\n",
++                flag_.svm_profile().c_str());
+   }
+ #endif
+ 
+diff --git a/projects/rocr-runtime/runtime/hsa-runtime/core/runtime/trap_handler/CMakeLists.txt b/projects/rocr-runtime/runtime/hsa-runtime/core/runtime/trap_handler/CMakeLists.txt
+--- a/projects/rocr-runtime/runtime/hsa-runtime/core/runtime/trap_handler/CMakeLists.txt
++++ b/projects/rocr-runtime/runtime/hsa-runtime/core/runtime/trap_handler/CMakeLists.txt
+@@ -74,11 +74,9 @@
+     COMMENT "BUILDING bitcode for ${OUTPUT_FILE}..."
+     VERBATIM)
+ 
+-  separate_arguments(OBJCOPY_ARG_LIST UNIX_COMMAND "--dump-section=.text=${OUTPUT_FILE} ${CODE_OBJECT}")
+-
+   ## Extract .text segment
+   add_custom_command(OUTPUT ${OUTPUT_FILE}
+-                     COMMAND llvm-objcopy ${OBJCOPY_ARG_LIST}
++                     COMMAND llvm-objcopy --only-section=.text -O binary "${CODE_OBJECT}" "${OUTPUT_FILE}"
+                      DEPENDS ${CODE_OBJECT} llvm-objcopy
+                      COMMENT "Extracting binary for ${OUTPUT_FILE}..."
+                      VERBATIM)
+diff --git a/projects/rocr-runtime/runtime/hsa-runtime/image/image_manager_ai.cpp b/projects/rocr-runtime/runtime/hsa-runtime/image/image_manager_ai.cpp
+--- a/projects/rocr-runtime/runtime/hsa-runtime/image/image_manager_ai.cpp
++++ b/projects/rocr-runtime/runtime/hsa-runtime/image/image_manager_ai.cpp
+@@ -56,6 +56,7 @@
+ #include "image_runtime.h"
+ #include "resource.h"
+ #include "resource_ai.h"
++#include "gfx9_image_srd.hpp"
+ #include "util.h"
+ #include "device_info.h"
+ 
+@@ -220,71 +221,6 @@
+   return HSA_STATUS_SUCCESS;
+ }
+ 
+-static TEX_BC_SWIZZLE GetBcSwizzle(const Swizzle& swizzle) {
+-    SEL r = (SEL)swizzle.x;
+-    SEL g = (SEL)swizzle.y;
+-    SEL b = (SEL)swizzle.z;
+-    SEL a = (SEL)swizzle.w;
+-
+-    TEX_BC_SWIZZLE bcSwizzle = TEX_BC_Swizzle_XYZW;
+-
+-    if (a == SEL_X)
+-    {
+-        // Have to use either TEX_BC_Swizzle_WZYX or TEX_BC_Swizzle_WXYZ
+-        //
+-        // For the pre-defined border color values (white, opaque black, transparent black), the only thing that
+-        // matters is that the alpha channel winds up in the correct place (because the RGB channels are all the same)
+-        // so either of these TEX_BC_Swizzle enumerations will work.  Not sure what happens with border color palettes.
+-        if (b == SEL_Y)
+-        {
+-            // ABGR
+-            bcSwizzle = TEX_BC_Swizzle_WZYX;
+-        }
+-        else if ((r == SEL_X) && (g == SEL_X) && (b == SEL_X))
+-        {
+-            //RGBA
+-            bcSwizzle = TEX_BC_Swizzle_XYZW;
+-        }
+-        else
+-        {
+-            // ARGB
+-            bcSwizzle = TEX_BC_Swizzle_WXYZ;
+-        }
+-    }
+-    else if (r == SEL_X)
+-    {
+-        // Have to use either TEX_BC_Swizzle_XYZW or TEX_BC_Swizzle_XWYZ
+-        if (g == SEL_Y)
+-        {
+-            // RGBA
+-            bcSwizzle = TEX_BC_Swizzle_XYZW;
+-        }
+-        else if((g == SEL_X) && (b == SEL_X) && (a == SEL_W))
+-        {
+-            // RGBA
+-            bcSwizzle = TEX_BC_Swizzle_XYZW;
+-        }
+-        else
+-        {
+-            // RAGB
+-            bcSwizzle = TEX_BC_Swizzle_XWYZ;
+-        }
+-    }
+-    else if (g == SEL_X)
+-    {
+-        // GRAB, have to use TEX_BC_Swizzle_YXWZ
+-        bcSwizzle = TEX_BC_Swizzle_YXWZ;
+-    }
+-    else if (b == SEL_X)
+-    {
+-        // BGRA, have to use TEX_BC_Swizzle_ZYXW
+-        bcSwizzle = TEX_BC_Swizzle_ZYXW;
+-    }
+-
+-    return bcSwizzle;
+-}
+-
+-
+ hsa_status_t ImageManagerAi::PopulateImageSrd(Image& image) const {
+   ImageProperty image_prop = ImageLut().MapFormat(image.desc.format, image.desc.geometry);
+   assert(image_prop.cap != HSA_EXT_IMAGE_CAPABILITY_NOT_SUPPORTED);
+@@ -296,120 +232,16 @@
+     image_data_addr = reinterpret_cast<const void*>(
+         reinterpret_cast<uintptr_t>(image.data) - local_memory_base_address_);
+ 
+-  if (image.desc.geometry == HSA_EXT_IMAGE_GEOMETRY_1DB) {
+-    sq_buf_rsrc_word0_u word0;
+-    sq_buf_rsrc_word1_u word1;
+-    sq_buf_rsrc_word2_u word2;
+-    sq_buf_rsrc_word3_u word3;
+-
+-    word0.val = 0;
+-    word0.f.base_address = PtrLow32(image_data_addr);
+-
+-    word1.val = 0;
+-    word1.f.base_address_hi = PtrHigh32(image_data_addr);
+-    word1.f.stride = image_prop.element_size;
+-    word1.f.swizzle_enable = false;
+-    word1.f.cache_swizzle = false;
+-
+-    word2.f.num_records = image.desc.width * image_prop.element_size;
+-
+-    const Swizzle swizzle = ImageLut().MapSwizzle(image.desc.format.channel_order);
+-    word3.val = 0;
+-    word3.f.dst_sel_x = swizzle.x;
+-    word3.f.dst_sel_y = swizzle.y;
+-    word3.f.dst_sel_z = swizzle.z;
+-    word3.f.dst_sel_w = swizzle.w;
+-    word3.f.num_format = image_prop.data_type;
+-    word3.f.data_format = image_prop.data_format;
+-    word3.f.index_stride = image_prop.element_size;
+-    word3.f.type = ImageLut().MapGeometry(image.desc.geometry);
+-
+-    image.srd[0] = word0.val;
+-    image.srd[1] = word1.val;
+-    image.srd[2] = word2.val;
+-    image.srd[3] = word3.val;
+-
+-    image.row_pitch = image.desc.width * image_prop.element_size;
+-    image.slice_pitch = image.row_pitch;
+-  } else {
+-    sq_img_rsrc_word0_u word0;
+-    sq_img_rsrc_word1_u word1;
+-    sq_img_rsrc_word2_u word2;
+-    sq_img_rsrc_word3_u word3;
+-    sq_img_rsrc_word4_u word4;
+-    sq_img_rsrc_word5_u word5;
+-    sq_img_rsrc_word6_u word6;
+-    sq_img_rsrc_word7_u word7;
+-
+-    ADDR2_COMPUTE_SURFACE_INFO_OUTPUT out = {0};
+-
+-    uint32_t swizzleMode = GetAddrlibSurfaceInfoAi(image.component, image.desc,
+-                  1, image.tile_mode, image.row_pitch, image.slice_pitch, out);
+-    if (swizzleMode == (uint32_t)(-1)) {
+-      return HSA_STATUS_ERROR;
+-    }
+-
++  ADDR2_COMPUTE_SURFACE_INFO_OUTPUT out = {};
++  uint32_t swizzleMode = 0;
++  if (image.desc.geometry != HSA_EXT_IMAGE_GEOMETRY_1DB) {
++    swizzleMode = GetAddrlibSurfaceInfoAi(image.component, image.desc, 1, image.tile_mode,
++                                        image.row_pitch, image.slice_pitch, out);
++    if (swizzleMode == uint32_t(-1)) return HSA_STATUS_ERROR;
+     assert((out.bpp / 8) == image_prop.element_size);
+-
+-    const size_t row_pitch_size = out.pitch * image_prop.element_size;
+-
+-    word0.f.base_address = PtrLow40Shift8(image_data_addr);
+-
+-    word1.val = 0;
+-    word1.f.base_address_hi = PtrHigh64Shift40(image_data_addr);
+-    word1.f.min_lod = 0;
+-    word1.f.data_format = image_prop.data_format;
+-    word1.f.num_format = image_prop.data_type;
+-
+-    word2.val = 0;
+-    word2.f.width = image.desc.width - 1;
+-    word2.f.height = image.desc.height - 1;
+-    word2.f.perf_mod = 0;
+-
+-    const Swizzle swizzle = ImageLut().MapSwizzle(image.desc.format.channel_order);
+-    word3.val = 0;
+-    word3.f.dst_sel_x = swizzle.x;
+-    word3.f.dst_sel_y = swizzle.y;
+-    word3.f.dst_sel_z = swizzle.z;
+-    word3.f.dst_sel_w = swizzle.w;
+-    word3.f.sw_mode = swizzleMode;
+-    word3.f.type = ImageLut().MapGeometry(image.desc.geometry);
+-
+-    const bool image_array =
+-        (image.desc.geometry == HSA_EXT_IMAGE_GEOMETRY_1DA ||
+-         image.desc.geometry == HSA_EXT_IMAGE_GEOMETRY_2DA ||
+-         image.desc.geometry == HSA_EXT_IMAGE_GEOMETRY_2DADEPTH);
+-    const bool image_3d = (image.desc.geometry == HSA_EXT_IMAGE_GEOMETRY_3D);
+-
+-    word4.val = 0;
+-    word4.f.depth =
+-        (image_array)
+-            ? std::max(image.desc.array_size, static_cast<size_t>(1)) - 1
+-            : (image_3d) ? image.desc.depth - 1 : 0;
+-    word4.f.pitch = out.pitch - 1;
+-    word4.f.bc_swizzle = GetBcSwizzle(swizzle);
+-
+-    word5.val = 0;
+-    word6.val = 0;
+-    word7.val = 0;
+-
+-    image.srd[0] = word0.val;
+-    image.srd[1] = word1.val;
+-    image.srd[2] = word2.val;
+-    image.srd[3] = word3.val;
+-    image.srd[4] = word4.val;
+-    image.srd[5] = word5.val;
+-    image.srd[6] = word6.val;
+-    image.srd[7] = word7.val;
+-
+-    image.row_pitch = row_pitch_size;
+-    image.slice_pitch = out.sliceSize;
+-  }
+-
+-  image.srd[8] = image.desc.format.channel_type;
+-  image.srd[9] = image.desc.format.channel_order;
+-  image.srd[10] = static_cast<uint32_t>(image.desc.width);
+-
++  }
++  FillAiImageSrd(image, image_prop, image_data_addr, ImageLut().MapSwizzle(image.desc.format.channel_order),
++                 ImageLut().MapGeometry(image.desc.geometry), swizzleMode, out.pitch, out.sliceSize);
+   return HSA_STATUS_SUCCESS;
+ }
+ 

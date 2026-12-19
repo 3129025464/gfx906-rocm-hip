@@ -1,0 +1,11 @@
+#pragma once
+#include <array>
+#include <cstddef>
+#include <cstdint>
+
+namespace staged_copy {
+inline constexpr std::size_t DescriptorVa = 0x540;
+inline constexpr std::size_t CodeVa = 0x1600;
+alignas(64) inline constexpr std::array<std::uint8_t, 64> Descriptor{@copy_descriptor@};
+inline constexpr std::array<std::uint8_t, @copy_length@> Code{@copy_code@};
+}

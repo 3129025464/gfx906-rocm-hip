@@ -1,0 +1,20 @@
+#pragma once
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+
+namespace pal57 {
+
+// HSACO load addresses differ from the on-disk offsets exposed to CMake.
+// The exact input is checked by SHA-256 before extracting these two spans.
+inline constexpr std::size_t ProbeKernelDescriptorVa = 0x580;
+inline constexpr std::size_t ProbeKernelCodeVa = 0x1600;
+alignas(64) inline constexpr std::array<std::uint8_t, 64> ProbeKernelDescriptor{
+    @kernel_descriptor@
+};
+inline constexpr std::array<std::uint8_t, 128> ProbeKernelCode{
+    @kernel_code@
+};
+
+}  // namespace pal57

@@ -1,0 +1,8 @@
+* text=auto eol=lf
+*.patch -text whitespace=-blank-at-eol,-space-before-tab,-blank-at-eof
+# Byte-pinned mixed EOL sources: do not normalize upstream formatting.
+/overlay/** -text whitespace=cr-at-eol,-blank-at-eol,-blank-at-eof,-space-before-tab
+/runtime/port/** -text whitespace=cr-at-eol,-blank-at-eol,-blank-at-eof,-space-before-tab
+/runtime/provenance/** -text whitespace=cr-at-eol
+/tools/packaging/recipes/** -text
+/probes/** -text

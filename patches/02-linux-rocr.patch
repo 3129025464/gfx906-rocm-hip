@@ -1,0 +1,493 @@
+diff --git a/projects/clr/rocclr/device/rocm/rocdevice.cpp b/projects/clr/rocclr/device/rocm/rocdevice.cpp
+--- a/projects/clr/rocclr/device/rocm/rocdevice.cpp
++++ b/projects/clr/rocclr/device/rocm/rocdevice.cpp
+@@ -412,6 +412,7 @@
+     LogPrintfError("hsa_init failed with %x", status);
+     return false;
+   }
++  isHsaInitialized_ = true;
+ 
+   Hsa::system_get_major_extension_table(HSA_EXTENSION_AMD_LOADER, 1, sizeof(amd_loader_ext_table),
+                                         &amd_loader_ext_table);
+@@ -425,6 +426,10 @@
+   bool vmem_supported = false;
+   Hsa::system_get_info(HSA_AMD_SYSTEM_INFO_HOST_ALLOC_DMA_BUF_SUPPORTED, &vmem_supported);
+   hostVmemSupported_ = !cpu_agents_.empty() && vmem_supported;
++  if (cpu_agents_.empty() && !gpu_agents_.empty()) {
++    LogError("No HSA CPU agent is available for GPU host memory");
++    return false;
++  }
+ 
+   std::string ordinals =
+       amd::IS_HIP ? ((HIP_VISIBLE_DEVICES[0] != '\0') ? HIP_VISIBLE_DEVICES : CUDA_VISIBLE_DEVICES)
+@@ -508,30 +513,30 @@
+     if (amd::IS_HIP && ROC_GLOBAL_CU_MASK[0] != '\0') {
+       roc_device->getGlobalCUMask(ROC_GLOBAL_CU_MASK);
+     }
+-    // Note: for now disable HSA path by default except for gfx942
++#if !defined(STRATA_PAL792_HIP_ONLY)
++    // Default Windows upstream policy for the vendor PAL backend.
+     if (IS_WINDOWS && (GPU_ENABLE_PAL == 2) &&
+         (std::string_view(roc_device->info().name_).find("gfx942") == std::string_view::npos)) {
+       return false;
+     }
++#endif
+     roc_device.release()->registerDevice();
+   }
+ 
+   // Query active devices only
+   devices = getDevices(CL_DEVICE_TYPE_GPU, kNoOfflineDevices);
+   if (devices.size() > 0) {
+-    bool p2p_available = false;
+-    // Loop through all available devices
++    bool needs_staging = false;
++    // Every visible pair has two independent directions. Hidden agents
++    // cannot stand in for a missing direction between visible devices.
+     for (auto device1 : devices) {
+-      // Find all agents that can have access to the current device
+-      for (auto agent : static_cast<Device*>(device1)->p2pAgents()) {
+-        // Find cl_device_id associated with the current agent
+-        for (auto device2 : devices) {
+-          if (agent.handle == static_cast<Device*>(device2)->getBackendDevice().handle) {
+-            // Device2 can have access to device1
+-            device2->p2pDevices_.push_back(as_cl(device1));
+-            device1->p2p_access_devices_.push_back(device2);
+-            p2p_available = true;
+-          }
++      for (auto device2 : devices) {
++        if (device1 == device2) continue;
++        if (static_cast<Device*>(device2)->canReach(*static_cast<Device*>(device1))) {
++          device2->p2pDevices_.push_back(as_cl(device1));
++          device1->p2p_access_devices_.push_back(device2);
++        } else {
++          needs_staging = true;
+         }
+       }
+     }
+@@ -544,7 +549,7 @@
+     }
+ 
+     // Allocate a staging buffer for P2P emulation path
+-    if ((devices.size() >= 1) && !p2p_available) {
++    if (needs_staging) {
+       amd::Buffer* buf =
+           new (*glb_ctx_) amd::Buffer(*glb_ctx_, CL_MEM_ALLOC_HOST_PTR, kP2PStagingSize);
+       if ((buf != nullptr) && buf->create()) {
+@@ -579,7 +584,14 @@
+ 
+ void Device::tearDown() {
+   NullDevice::tearDown();
+-  Hsa::shut_down();
++  if (isHsaInitialized_) {
++    Hsa::shut_down();
++    isHsaInitialized_ = false;
++  }
++  gpu_agents_.clear();
++  cpu_agents_.clear();
++  hostVmemSupported_ = false;
++  amd_loader_ext_table = {};
+ }
+ 
+ // ================================================================================================
+@@ -2146,6 +2158,8 @@
+     return nullptr;
+   }
+ 
++  // create() replaces the SVM sentinel with the real address.
++  const bool deferGrant = deferSvmPeerGrant(owner);
+   bool result = memory->create();
+ 
+   if (!result) {
+@@ -2154,7 +2168,7 @@
+     return nullptr;
+   }
+ 
+-  if (isP2pEnabled()) {
++  if (!deferGrant && isP2pEnabled()) {
+     memory->setAllowedPeerAccess(true);
+   }
+   // Initialize if the memory is a pipe object
+@@ -2366,6 +2380,24 @@
+ }
+ 
+ void Device::hostFree(void* ptr, size_t size) const { memFree(ptr, size); }
++
++bool Device::canReach(const Device& owner) const {
++  if (this == &owner) return true;
++  for (const auto agent : owner.p2pAgents()) {
++    if (agent.handle == getBackendDevice().handle) return true;
++  }
++  return false;
++}
++
++bool Device::deferSvmPeerGrant(const amd::Memory& owner) const {
++  // Plain hipMalloc uses a new zero-flag SVM buffer in a single-device context.
++  // registerSvmAllocation owns the grant under lockP2P_, including a concurrent enable.
++  if (!amd::IS_HIP || owner.getMemFlags() != 0 ||
++      owner.getSvmPtr() != reinterpret_cast<void*>(amd::Memory::MemoryType::kSvmMemoryPtr) ||
++      owner.parent() || owner.getType() != CL_MEM_OBJECT_BUFFER) return false;
++  const auto& devices = owner.getContext().devices();
++  return devices.size() == 1 && devices.front() == this;
++}
+ 
+ bool Device::deviceAllowAccess(void* ptr) const {
+   std::lock_guard<std::mutex> lock(lock_allow_access_);
+@@ -2658,12 +2690,14 @@
+   Memory* gpuMem = getRocMemory(mem);
+   if (gpuMem == nullptr) {
+     LogError("failed to create GPU memory from svm hidden buffer!");
++    mem->release();
+     return nullptr;
+   }
+ 
+   // add the information to context so that we can use it later.
+-  if (mem->getSvmPtr() != nullptr) {
+-    amd::MemObjMap::AddMemObj(mem->getSvmPtr(), mem);
++  if (mem->getSvmPtr() == nullptr || !registerSvmAllocation(*mem)) {
++    mem->release();
++    return nullptr;
+   }
+   return mem->getSvmPtr();
+ }
+diff --git a/projects/clr/rocclr/device/rocm/rocdevice.hpp b/projects/clr/rocclr/device/rocm/rocdevice.hpp
+--- a/projects/clr/rocclr/device/rocm/rocdevice.hpp
++++ b/projects/clr/rocclr/device/rocm/rocdevice.hpp
+@@ -469,6 +469,8 @@
+                          uint64_t* size_copied, int32_t* status) override;
+ 
+   bool deviceAllowAccess(void* dst) const override;
++  bool canReach(const Device& owner) const;
++  bool deferSvmPeerGrant(const amd::Memory& owner) const;
+ 
+   bool allowPeerAccess(device::Memory* memory) const override;
+   void deviceVmemRelease(uint64_t mem_handle) const;
+@@ -580,9 +582,6 @@
+   //! Returns the list of HSA agents used for IPC memory attach
+   const hsa_agent_t* IpcAgents() const { return p2p_agents_list_; }
+ 
+-  // User enabled peer devices
+-  const bool isP2pEnabled() const { return (enabled_p2p_devices_.size() > 0) ? true : false; }
+-
+   // Update the global free memory size
+   void updateFreeMemory(size_t size, bool free);
+ 
+diff --git a/projects/clr/rocclr/device/rocm/rocmemory.cpp b/projects/clr/rocclr/device/rocm/rocmemory.cpp
+--- a/projects/clr/rocclr/device/rocm/rocmemory.cpp
++++ b/projects/clr/rocclr/device/rocm/rocmemory.cpp
+@@ -1006,7 +1006,7 @@
+         flags.pseudo_fine_grain_ = (memFlags & ROCCLR_MEM_HSA_UNCACHED) != 0;
+         flags.contiguous_ = (memFlags & ROCCLR_MEM_HSA_CONTIGUOUS) != 0;
+         flags.uncached_ = (memFlags & ROCCLR_MEM_HSA_UNCACHED) != 0;
+-        deviceMemory_ = dev().deviceLocalAlloc(size(), flags);
++        deviceMemory_ = dev().deviceLocalAlloc(size(), flags, !dev().deferSvmPeerGrant(*owner()));
+       }
+       owner()->setSvmPtr(deviceMemory_);
+     } else {
+@@ -1359,58 +1359,7 @@
+ }
+ 
+ // ======================================= roc::Image =============================================
+-typedef struct ChannelOrderMap {
+-  uint32_t cl_channel_order;
+-  hsa_ext_image_channel_order_t hsa_channel_order;
+-} ChannelOrderMap;
+-
+-typedef struct ChannelTypeMap {
+-  uint32_t cl_channel_type;
+-  hsa_ext_image_channel_type_t hsa_channel_type;
+-} ChannelTypeMap;
+-
+-static constexpr ChannelOrderMap kChannelOrderMapping[] = {
+-    {CL_R, HSA_EXT_IMAGE_CHANNEL_ORDER_R},
+-    {CL_A, HSA_EXT_IMAGE_CHANNEL_ORDER_A},
+-    {CL_RG, HSA_EXT_IMAGE_CHANNEL_ORDER_RG},
+-    {CL_RA, HSA_EXT_IMAGE_CHANNEL_ORDER_RA},
+-    {CL_RGB, HSA_EXT_IMAGE_CHANNEL_ORDER_RGB},
+-    {CL_RGBA, HSA_EXT_IMAGE_CHANNEL_ORDER_RGBA},
+-    {CL_BGRA, HSA_EXT_IMAGE_CHANNEL_ORDER_BGRA},
+-    {CL_ARGB, HSA_EXT_IMAGE_CHANNEL_ORDER_ARGB},
+-    {CL_INTENSITY, HSA_EXT_IMAGE_CHANNEL_ORDER_INTENSITY},
+-    {CL_LUMINANCE, HSA_EXT_IMAGE_CHANNEL_ORDER_LUMINANCE},
+-    {CL_Rx, HSA_EXT_IMAGE_CHANNEL_ORDER_RX},
+-    {CL_RGx, HSA_EXT_IMAGE_CHANNEL_ORDER_RGX},
+-    {CL_RGBx, HSA_EXT_IMAGE_CHANNEL_ORDER_RGBX},
+-    {CL_DEPTH, HSA_EXT_IMAGE_CHANNEL_ORDER_DEPTH},
+-    {CL_DEPTH_STENCIL, HSA_EXT_IMAGE_CHANNEL_ORDER_DEPTH_STENCIL},
+-    {CL_sRGB, HSA_EXT_IMAGE_CHANNEL_ORDER_SRGB},
+-    {CL_sRGBx, HSA_EXT_IMAGE_CHANNEL_ORDER_SRGBX},
+-    {CL_sRGBA, HSA_EXT_IMAGE_CHANNEL_ORDER_SRGBA},
+-    {CL_sBGRA, HSA_EXT_IMAGE_CHANNEL_ORDER_SBGRA},
+-    {CL_ABGR, HSA_EXT_IMAGE_CHANNEL_ORDER_ABGR},
+-};
+-
+-static constexpr ChannelTypeMap kChannelTypeMapping[] = {
+-    {CL_SNORM_INT8, HSA_EXT_IMAGE_CHANNEL_TYPE_SNORM_INT8},
+-    {CL_SNORM_INT16, HSA_EXT_IMAGE_CHANNEL_TYPE_SNORM_INT16},
+-    {CL_UNORM_INT8, HSA_EXT_IMAGE_CHANNEL_TYPE_UNORM_INT8},
+-    {CL_UNORM_INT16, HSA_EXT_IMAGE_CHANNEL_TYPE_UNORM_INT16},
+-    {CL_UNORM_SHORT_565, HSA_EXT_IMAGE_CHANNEL_TYPE_UNORM_SHORT_565},
+-    {CL_UNORM_SHORT_555, HSA_EXT_IMAGE_CHANNEL_TYPE_UNORM_SHORT_555},
+-    {CL_UNORM_INT_101010, HSA_EXT_IMAGE_CHANNEL_TYPE_UNORM_SHORT_101010},
+-    {CL_SIGNED_INT8, HSA_EXT_IMAGE_CHANNEL_TYPE_SIGNED_INT8},
+-    {CL_SIGNED_INT16, HSA_EXT_IMAGE_CHANNEL_TYPE_SIGNED_INT16},
+-    {CL_SIGNED_INT32, HSA_EXT_IMAGE_CHANNEL_TYPE_SIGNED_INT32},
+-    {CL_UNSIGNED_INT8, HSA_EXT_IMAGE_CHANNEL_TYPE_UNSIGNED_INT8},
+-    {CL_UNSIGNED_INT16, HSA_EXT_IMAGE_CHANNEL_TYPE_UNSIGNED_INT16},
+-    {CL_UNSIGNED_INT32, HSA_EXT_IMAGE_CHANNEL_TYPE_UNSIGNED_INT32},
+-    {CL_HALF_FLOAT, HSA_EXT_IMAGE_CHANNEL_TYPE_HALF_FLOAT},
+-    {CL_FLOAT, HSA_EXT_IMAGE_CHANNEL_TYPE_FLOAT},
+-    {CL_UNORM_INT24, HSA_EXT_IMAGE_CHANNEL_TYPE_UNORM_INT24},
+-};
+-
++#include "rocimageformats.inl"
+ 
+ static hsa_access_permission_t GetHsaAccessPermission(const cl_mem_flags flags) {
+   if (flags & CL_MEM_READ_ONLY)
+diff --git a/projects/clr/rocclr/device/rocm/rocvirtual.cpp b/projects/clr/rocclr/device/rocm/rocvirtual.cpp
+--- a/projects/clr/rocclr/device/rocm/rocvirtual.cpp
++++ b/projects/clr/rocclr/device/rocm/rocvirtual.cpp
+@@ -3615,148 +3615,81 @@
+   Memory* dstDevMem = static_cast<roc::Memory*>(
+       cmd.destination().getDeviceMemory(*cmd.destination().getContext().devices()[0]));
+ 
+-  bool p2pAllowed = false;
+-  // Loop through all available P2P devices for the destination buffer
+-  for (auto agent : dstDevMem->dev().p2pAgents()) {
+-    // Find the device, which is matching the current
+-    if (agent.handle == dev().getBackendDevice().handle) {
+-      p2pAllowed = true;
+-      break;
+-    }
+-
+-    for (auto agent : srcDevMem->dev().p2pAgents()) {
+-      if (agent.handle == dev().getBackendDevice().handle) {
+-        p2pAllowed = true;
+-        break;
+-      }
+-    }
+-  }
+-
+-  // Synchronize source and destination memory
+-  device::Memory::SyncFlags syncFlags;
+-  syncFlags.skipEntire_ = cmd.isEntireMemory();
+-  amd::Coord3D size = cmd.size();
+-
++  if (!srcDevMem || !dstDevMem) {
++    cmd.setStatus(CL_OUT_OF_RESOURCES);
++    profilingEnd();
++    return;
++  }
++
++  // The executing queue needs access to both endpoints, including when
++  // neither allocation belongs to that queue's device.
++  const bool direct = dev().canReach(srcDevMem->dev()) && dev().canReach(dstDevMem->dev());
++  const amd::Coord3D size = cmd.size();
+   bool result = false;
+-  switch (cmd.type()) {
+-    case CL_COMMAND_COPY_BUFFER: {
+-      amd::Coord3D srcOrigin(cmd.srcOrigin()[0]);
+-      amd::Coord3D dstOrigin(cmd.dstOrigin()[0]);
+-
+-      if (p2pAllowed) {
+-        result = blitMgr().copyBuffer(*srcDevMem, *dstDevMem, srcOrigin, dstOrigin, size,
+-                                      cmd.isEntireMemory(), cmd.copyMetadata());
+-      } else {
+-        // Sync the current queue, since P2P staging uses the device queues for transfer
+-        releaseGpuMemoryFence();
+-
+-        std::scoped_lock lock(dev().P2PStageOps());
+-        Memory* dstStgMem = static_cast<Memory*>(
+-            dev().P2PStage()->getDeviceMemory(*cmd.source().getContext().devices()[0]));
+-        Memory* srcStgMem = static_cast<Memory*>(
+-            dev().P2PStage()->getDeviceMemory(*cmd.destination().getContext().devices()[0]));
+-
+-        size_t copy_size = Device::kP2PStagingSize;
+-        size_t left_size = size[0];
+-        result = true;
+-        do {
+-          if (left_size <= copy_size) {
+-            copy_size = left_size;
++  if (direct) {
++    if (cmd.type() == CL_COMMAND_COPY_BUFFER) {
++      result = blitMgr().copyBuffer(*srcDevMem, *dstDevMem, cmd.srcOrigin(), cmd.dstOrigin(),
++                                    size, cmd.isEntireMemory(), cmd.copyMetadata());
++    } else if (cmd.type() == CL_COMMAND_COPY_BUFFER_RECT) {
++      result = blitMgr().copyBufferRect(*srcDevMem, *dstDevMem, cmd.srcRect(), cmd.dstRect(),
++                                        size, cmd.isEntireMemory(), cmd.copyMetadata());
++    }
++  } else {
++    releaseGpuMemoryFence();
++    std::scoped_lock stageLock(dev().P2PStageOps());
++    auto* stage = dev().P2PStage();
++    auto* onSrc = stage ? stage->getDeviceMemory(srcDevMem->dev()) : nullptr;
++    auto* onDst = stage ? stage->getDeviceMemory(dstDevMem->dev()) : nullptr;
++    // xferQueue enables synchronous blits. Finish each leg before consuming
++    // or reusing the shared buffer, even for an asynchronous HIP command.
++    auto* srcQueue = onSrc && onDst ? srcDevMem->dev().xferQueue() : nullptr;
++    auto* dstQueue = srcQueue && srcQueue->gpu_queue() ? dstDevMem->dev().xferQueue() : nullptr;
++    if (dstQueue && dstQueue->gpu_queue()) {
++      const auto& fromSrc = srcQueue->blitMgr();
++      const auto& toDst = dstQueue->blitMgr();
++      // Never forward a stale chunk after a failed first transfer.
++      auto copyRow = [&](size_t src, size_t dst) {
++        for (size_t done = 0; done < size[0];) {
++          const size_t chunk = std::min(size[0] - done, Device::kP2PStagingSize);
++          if (!fromSrc.copyBuffer(*srcDevMem, *onSrc, amd::Coord3D(src + done), amd::Coord3D(0),
++                                  amd::Coord3D(chunk), false, cmd.copyMetadata()) ||
++              !toDst.copyBuffer(*onDst, *dstDevMem, amd::Coord3D(0), amd::Coord3D(dst + done),
++                                amd::Coord3D(chunk), false, cmd.copyMetadata())) {
++            return false;
+           }
+-          left_size -= copy_size;
+-          amd::Coord3D stageOffset(0);
+-          amd::Coord3D cpSize(copy_size);
+-
+-          // Perform 2 step transfer with staging buffer
+-          result &= srcDevMem->dev().xferMgr().copyBuffer(*srcDevMem, *dstStgMem, srcOrigin,
+-                                                          stageOffset, cpSize, false,
+-                                                          cmd.copyMetadata());
+-          srcOrigin.c[0] += copy_size;
+-          result &= dstDevMem->dev().xferMgr().copyBuffer(*srcStgMem, *dstDevMem, stageOffset,
+-                                                          dstOrigin, cpSize, false,
+-                                                          cmd.copyMetadata());
+-          dstOrigin.c[0] += copy_size;
+-        } while (left_size > 0);
+-      }
+-      break;
+-    }
+-    case CL_COMMAND_COPY_BUFFER_RECT: {
+-      if (p2pAllowed) {
+-        result = blitMgr().copyBufferRect(*srcDevMem, *dstDevMem, cmd.srcRect(), cmd.dstRect(),
+-                                          size, cmd.isEntireMemory(), cmd.copyMetadata());
+-      } else {
+-        // Sync the current queue, since P2P staging uses the device queues for transfer
+-        releaseGpuMemoryFence();
+-
+-        std::scoped_lock lock(dev().P2PStageOps());
+-        Memory* dstStgMem = static_cast<Memory*>(
+-            dev().P2PStage()->getDeviceMemory(*cmd.source().getContext().devices()[0]));
+-        Memory* srcStgMem = static_cast<Memory*>(
+-            dev().P2PStage()->getDeviceMemory(*cmd.destination().getContext().devices()[0]));
+-
+-        if ((cmd.srcRect().slicePitch_ * size[2]) <= Device::kP2PStagingSize) {
++          done += chunk;
++        }
++        return true;
++      };
++      if (cmd.type() == CL_COMMAND_COPY_BUFFER) {
++        result = copyRow(cmd.srcOrigin()[0], cmd.dstOrigin()[0]);
++      } else if (cmd.type() == CL_COMMAND_COPY_BUFFER_RECT) {
++        // Only the data occupies staging memory, never the source's leading offset.
++        if (size[2] && cmd.srcRect().slicePitch_ <= Device::kP2PStagingSize / size[2]) {
++          auto staged = cmd.srcRect();
++          staged.start_ = 0;
++          result = fromSrc.copyBufferRect(*srcDevMem, *onSrc, cmd.srcRect(), staged, size,
++                                          false, cmd.copyMetadata()) &&
++                   toDst.copyBufferRect(*onDst, *dstDevMem, staged, cmd.dstRect(), size,
++                                        false, cmd.copyMetadata());
++        } else {
+           result = true;
+-          // Perform 2 step transfer with staging buffer
+-          result &= srcDevMem->dev().xferMgr().copyBufferRect(*srcDevMem, *dstStgMem, cmd.srcRect(),
+-                                                              cmd.srcRect(), size, false,
+-                                                              cmd.copyMetadata());
+-
+-          result &= dstDevMem->dev().xferMgr().copyBufferRect(*srcStgMem, *dstDevMem, cmd.srcRect(),
+-                                                              cmd.dstRect(), size, false,
+-                                                              cmd.copyMetadata());
+-        } else {
+-          size_t srcOffset;
+-          size_t dstOffset;
+-          result = true;
+-
+-          for (size_t z = 0; z < size[2]; ++z) {
+-            for (size_t y = 0; y < size[1]; ++y) {
+-              srcOffset = cmd.srcRect().offset(0, y, z);
+-              dstOffset = cmd.dstRect().offset(0, y, z);
+-
+-              amd::Coord3D srcOrigin(srcOffset);
+-              amd::Coord3D dstOrigin(dstOffset);
+-              size_t copy_size = Device::kP2PStagingSize;
+-              size_t left_size = size[0];
+-              amd::Coord3D stageOffset(0);
+-              do {
+-                if (left_size <= copy_size) {
+-                  copy_size = left_size;
+-                }
+-                left_size -= copy_size;
+-
+-                // Perform 2 step transfer with staging buffer
+-                result &= srcDevMem->dev().xferMgr().copyBuffer(*srcDevMem, *dstStgMem, srcOrigin,
+-                                                                stageOffset, copy_size);
+-
+-                result &= dstDevMem->dev().xferMgr().copyBuffer(*srcStgMem, *dstDevMem, stageOffset,
+-                                                                dstOrigin, copy_size);
+-
+-                srcOrigin.c[0] += copy_size;
+-                dstOrigin.c[0] += copy_size;
+-              } while (left_size > 0);
++          for (size_t z = 0; result && z < size[2]; ++z) {
++            for (size_t y = 0; result && y < size[1]; ++y) {
++              result = copyRow(cmd.srcRect().offset(0, y, z), cmd.dstRect().offset(0, y, z));
+             }
+           }
+         }
+       }
+-      break;
+-    }
+-    case CL_COMMAND_COPY_IMAGE:
+-    case CL_COMMAND_COPY_IMAGE_TO_BUFFER:
+-    case CL_COMMAND_COPY_BUFFER_TO_IMAGE:
+-      LogError("Unsupported P2P type!");
+-      break;
+-    default:
+-      ShouldNotReachHere();
+-      break;
+-  }
+-
+-  if (!result) {
++    }
++  }
++
++  if (result) {
++    cmd.destination().signalWrite(&dstDevMem->dev());
++  } else {
+     LogError("submitCopyMemoryP2P failed!");
+     cmd.setStatus(CL_OUT_OF_RESOURCES);
+   }
+-
+-  cmd.destination().signalWrite(&dstDevMem->dev());
+ 
+   profilingEnd();
+ }
+@@ -5272,20 +5205,17 @@
+     // Add a dependency into the device queue on the current queue
+     queue->Barriers().AddExternalSignal(Barriers().GetLastSignal());
+ 
+-    if (dev().settings().gwsInitSupported_ == true) {
+-      uint32_t workgroups = vcmd.numWorkgroups();
+-      static_cast<KernelBlitManager&>(queue->blitMgr()).RunGwsInit(workgroups - 1);
+-    }
+-
+-    // Sync AQL packets
+-    queue->setAqlHeader(dispatchPacketHeader_);
+-
+-    // Submit kernel to HW
+-    if (!queue->submitKernelInternal(vcmd.sizes(), vcmd.kernel(), vcmd.parameters(),
+-                                     static_cast<void*>(as_cl(&vcmd.event())),
+-                                     vcmd.sharedMemBytes(), &vcmd)) {
+-      LogError("AQL dispatch failed!");
++    if (dev().settings().gwsInitSupported_ &&
++        !static_cast<KernelBlitManager&>(queue->blitMgr()).RunGwsInit(vcmd.numWorkgroups() - 1)) {
+       vcmd.setStatus(CL_INVALID_OPERATION);
++    } else {
++      queue->setAqlHeader(dispatchPacketHeader_);
++      if (!queue->submitKernelInternal(vcmd.sizes(), vcmd.kernel(), vcmd.parameters(),
++                                       static_cast<void*>(as_cl(&vcmd.event())),
++                                       vcmd.sharedMemBytes(), &vcmd)) {
++        LogError("AQL dispatch failed!");
++        vcmd.setStatus(CL_INVALID_OPERATION);
++      }
+     }
+     // Wait for the execution on the device queue. Keep the current queue in-order
+     queue->releaseGpuMemoryFence(kSkipCpuWait);

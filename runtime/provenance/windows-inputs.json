@@ -1,0 +1,53 @@
+{
+  "vendor": {
+    "hip_ccob_zlib": {
+      "filename": "zlib-1.3.2.tar.gz",
+      "url": "https://rocm-third-party-deps.s3.us-east-2.amazonaws.com/zlib-1.3.2.tar.gz",
+      "sha256": "bb329a0a2cd0274d05519d61c667c062e06990d72e125ee2dfa8de64f0119d16",
+      "prefix": "zlib-1.3.2"
+    },
+    "hip_ccob_zstd": {
+      "filename": "zstd-1.5.7.tar.gz",
+      "url": "https://rocm-third-party-deps.s3.us-east-2.amazonaws.com/zstd-1.5.7.tar.gz",
+      "sha256": "eb33e51f49a15e023950cd7825ca74a4a2b43db8354825ac24fc1b7ee09e6fa3",
+      "prefix": "zstd-1.5.7"
+    },
+    "strata_vulkan_headers": {
+      "filename": "vulkan-1.4.328.tar.gz",
+      "url": "https://codeload.github.com/KhronosGroup/Vulkan-Headers/tar.gz/refs/tags/v1.4.328",
+      "sha256": "3ad56d387179b47dd632432ccf989bbb69773e1d732692b7bbad9c4d36aa1304",
+      "prefix": "Vulkan-Headers-1.4.328"
+    },
+    "wkmi.lib": {
+      "filename": "wkmi.lib",
+      "url": "https://therock-dvc.s3.amazonaws.com/rocm-systems/files/md5/f1/a4636bfc6eadb6e9a20f9681bfff1c",
+      "sha256": "4621aa1ae74b5872b743d9b454627478872c791883eb13e2cb4961058268fb80"
+    }
+  },
+  "sdk": {
+    "core": {
+      "filename": "rocm_sdk_core-10.2.0-py3-none-win_amd64.whl",
+      "sha256": "29bee175603f9fee6824027adf227a994be77e34d398f1700a817cbd17aa722f",
+      "bytes": 829862637,
+      "url": "https://stable.repo.amd.com/rocm/core/whl-next/rocm-sdk-core/rocm_sdk_core-10.2.0-py3-none-win_amd64.whl"
+    },
+    "libraries": {
+      "filename": "rocm_sdk_libraries-10.2.0-py3-none-win_amd64.whl",
+      "sha256": "68371e193500750f3b6b5f441097457c15204dc6edccd6dc808e8aa40c9d0ca6",
+      "bytes": 124764403,
+      "url": "https://stable.repo.amd.com/rocm/core/whl-next/rocm-sdk-libraries/rocm_sdk_libraries-10.2.0-py3-none-win_amd64.whl"
+    },
+    "devel": {
+      "filename": "rocm_sdk_devel-10.2.0-py3-none-win_amd64.whl",
+      "sha256": "96715919ce8089884c0e2c799f4934fefc80e41712a199fcfdd0fb4bc76f3566",
+      "bytes": 672529822,
+      "url": "https://stable.repo.amd.com/rocm/core/whl-next/rocm-sdk-devel/rocm_sdk_devel-10.2.0-py3-none-win_amd64.whl"
+    },
+    "device": {
+      "filename": "rocm_sdk_device_gfx906-10.2.0a20261022-py3-none-win_amd64.whl",
+      "sha256": "75ca4a44fd4e4d8eaac67e2ff75f743f54a01391eedcea8e14dd95fa544c44e0",
+      "bytes": 60081949,
+      "url": "https://nightly.repo.amd.com/rocm/core/whl-next/rocm-sdk-device-gfx906/rocm_sdk_device_gfx906-10.2.0a20261022-py3-none-win_amd64.whl"
+    }
+  }
+}

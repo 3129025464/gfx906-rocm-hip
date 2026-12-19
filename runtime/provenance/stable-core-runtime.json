@@ -1,0 +1,22 @@
+{
+  "_rocm_sdk_core/bin/amd_comgr.dll": {
+    "size": 127248896,
+    "sha256": "cddea6ccb87b6f2b03e8b718459529936d4c6a85284104a3d56eb3c6a3922189"
+  },
+  "_rocm_sdk_core/bin/amdhip64_7.dll": {
+    "size": 17352192,
+    "sha256": "1742ada70fb013062b062f03d7720e7bddcf42c548388d1bb07c32f9ad5f7b16"
+  },
+  "_rocm_sdk_core/bin/rocm_kpack.dll": {
+    "size": 182784,
+    "sha256": "7a490af934744f747fa43dc42e31e24def5f2c847d071be0993d53af3c982359"
+  },
+  "_rocm_sdk_core/include/hip/hip_version.h": {
+    "size": 426,
+    "sha256": "fc60b51aae84626428a24d29fdfd0e6330774118291d5c1d6bf21ad0f087812d"
+  },
+  "_rocm_sdk_core/share/therock/therock_manifest.json": {
+    "size": 3707,
+    "sha256": "68fb3064a46c7cf8c34eb04f0a520d50ad1851ee37899c52ed6d90a8b647d5fd"
+  }
+}

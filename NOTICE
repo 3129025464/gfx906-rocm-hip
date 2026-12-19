@@ -1,0 +1,18 @@
+gfx906-rocm-hip — source overlays for HIP / ROCclr
+
+New integration code is MIT licensed. This is an independent port, not an
+AMD distribution or a certification. The original notices and applicable
+upstream licenses remain in force for each component:
+
+* ROCm/rocm-systems: HIP, CLR, HIPAMD and HRR (MIT); ROCr, libhsakmt and
+  HSA runtime (see the applicable license in licenses/ and file headers).
+  Pinned sources and provenance: runtime/provenance/source-lock.json.
+  The hotswap patch is derived from ROCm/TheRock, commit 9a27442c51d1857d642a0990bdd5de19a55226aa,
+  patches/amd-mainline/rocm-systems/0001-rocr-honor-build-time-hotswap-default.patch.
+* AMD public PAL header subset: runtime/port/pal-public/LICENSE.txt (MIT).
+* HIPBLASLt / TensileLite patches target ROCm/rocm-libraries commit
+  8faffed0f978198ccf6fcfbd57e8db6afc83f35f. Original AMD notices apply.
+* SDK wheels, third-party dependencies, Windows interop and WKMI are not
+  distributed here. Obtain them from the respective providers under their
+  terms before building. Preparing a runtime image for local testing does
+  not grant permission to redistribute proprietary components.

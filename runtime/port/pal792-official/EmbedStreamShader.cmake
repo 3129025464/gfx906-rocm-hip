@@ -1,0 +1,6 @@
+file(READ "${INPUT}" binary HEX)
+string(REGEX REPLACE "([0-9a-f][0-9a-f])" "0x\\1," binary "${binary}")
+if(NOT DEFINED SYMBOL)
+  set(SYMBOL streamShader)
+endif()
+file(WRITE "${OUTPUT}" "alignas(8) static constexpr unsigned char ${SYMBOL}[] = {${binary}};\n")

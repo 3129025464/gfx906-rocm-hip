@@ -1,0 +1,1350 @@
+diff --git a/projects/clr/CMakeLists.txt b/projects/clr/CMakeLists.txt
+--- a/projects/clr/CMakeLists.txt
++++ b/projects/clr/CMakeLists.txt
+@@ -11,6 +11,7 @@
+ if (CMAKE_CXX_COMPILER_ID STREQUAL "MSVC"
+     OR CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
+     add_compile_options("/wd4267" "/wd4244" "/wd4996")
++    add_compile_options("$<$<COMPILE_LANGUAGE:C,CXX>:/source-charset:utf-8>")
+     # Enable parallel compilation on MSVC.
+     if(DEFINED ENV{CMAKE_BUILD_PARALLEL_LEVEL})
+         add_compile_options("/MP$ENV{CMAKE_BUILD_PARALLEL_LEVEL}")
+diff --git a/projects/clr/rocclr/cmake/FindAMD_HSA_LOADER.cmake b/projects/clr/rocclr/cmake/FindAMD_HSA_LOADER.cmake
+--- a/projects/clr/rocclr/cmake/FindAMD_HSA_LOADER.cmake
++++ b/projects/clr/rocclr/cmake/FindAMD_HSA_LOADER.cmake
+@@ -32,9 +32,9 @@
+     AMD_LIBELF_INCLUDE_DIR AMD_HSAIL_INCLUDE_DIR)
+ mark_as_advanced(AMD_LIBELF_INCLUDE_DIR AMD_HSAIL_INCLUDE_DIR)
+ endif()
+-set(USE_AMD_LIBELF "yes" CACHE FORCE "")
++set(USE_AMD_LIBELF "yes" CACHE STRING "Use the bundled AMD libelf for the HSA loader" FORCE)
+ # TODO compiler team requested supporting sp3 disassembly
+-set(NO_SI_SP3 "yes" CACHE FORCE "")
++set(NO_SI_SP3 "yes" CACHE STRING "Disable SP3 disassembly in the HSA loader" FORCE)
+ set(HSAIL_COMPILER_SOURCE_DIR "${AMD_LIBELF_INCLUDE_DIR}/../../../../..")
+ set(HSAIL_ELFTOOLCHAIN_DIR ${HSAIL_COMPILER_SOURCE_DIR}/lib/loaders/elf/utils)
+ add_subdirectory("${AMD_LIBELF_INCLUDE_DIR}" ${CMAKE_CURRENT_BINARY_DIR}/libelf)
+diff --git a/projects/clr/rocclr/cmake/ROCclrLC.cmake b/projects/clr/rocclr/cmake/ROCclrLC.cmake
+--- a/projects/clr/rocclr/cmake/ROCclrLC.cmake
++++ b/projects/clr/rocclr/cmake/ROCclrLC.cmake
+@@ -1,24 +1,31 @@
+-# Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
+-#
+-# SPDX-License-Identifier: MIT
+-
+-find_package(amd_comgr 3.2 REQUIRED CONFIG
+-  PATHS
+-    ${ROCM_PATH}
+-    ${ROCM_INSTALL_PATH}
+-  PATH_SUFFIXES
+-    cmake/amd_comgr
+-    lib/cmake/amd_comgr)
+-
+-get_target_property(_amd_comgr_lib_type amd_comgr TYPE)
+-target_compile_definitions(rocclr PUBLIC)
+-if(_amd_comgr_lib_type STREQUAL "SHARED_LIBRARY")
+-  target_compile_definitions(rocclr PUBLIC COMGR_DYN_DLL)
+-endif()
+-target_link_libraries(rocclr PUBLIC amd_comgr)
+-
+-# Comgr DLL name for Windows dynamic loading
+-if(WIN32)
+-  set(COMGR_DLL_NAME "amd_comgr.dll" CACHE STRING "Windows Comgr DLL name for dynamic loading")
+-  target_compile_definitions(rocclr PRIVATE COMGR_DLL_NAME="${COMGR_DLL_NAME}")
+-endif()
++# Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
++#
++# SPDX-License-Identifier: MIT
++
++find_package(amd_comgr 3.2 REQUIRED CONFIG
++  PATHS
++    ${ROCM_PATH}
++    ${ROCM_INSTALL_PATH}
++  PATH_SUFFIXES
++    cmake/amd_comgr
++    lib/cmake/amd_comgr)
++
++# The Windows gfx906 adapter configures both COMGR consumers after the HIP
++# target is defined. Promote this import from its original, initialized scope.
++if(STRATA_PAL792_SDK_COMGR_ALIAS)
++  set_property(TARGET amd_comgr PROPERTY IMPORTED_GLOBAL TRUE)
++  target_compile_definitions(rocclr PRIVATE STRATA_PAL792_SDK_COMGR_ALIAS)
++endif()
++
++get_target_property(_amd_comgr_lib_type amd_comgr TYPE)
++target_compile_definitions(rocclr PUBLIC)
++if(_amd_comgr_lib_type STREQUAL "SHARED_LIBRARY")
++  target_compile_definitions(rocclr PUBLIC COMGR_DYN_DLL)
++endif()
++target_link_libraries(rocclr PUBLIC amd_comgr)
++
++# Comgr DLL name for Windows dynamic loading
++if(WIN32)
++  set(COMGR_DLL_NAME "amd_comgr.dll" CACHE STRING "Windows Comgr DLL name for dynamic loading")
++  target_compile_definitions(rocclr PRIVATE COMGR_DLL_NAME="${COMGR_DLL_NAME}")
++endif()
+diff --git a/projects/clr/rocclr/cmake/ROCclrPAL.cmake b/projects/clr/rocclr/cmake/ROCclrPAL.cmake
+--- a/projects/clr/rocclr/cmake/ROCclrPAL.cmake
++++ b/projects/clr/rocclr/cmake/ROCclrPAL.cmake
+@@ -1,76 +1,87 @@
+-# Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
+-#
+-# SPDX-License-Identifier: MIT
+-
+-set(PAL_CLIENT "OCL")
+-
+-set(PAL_CLIENT_INTERFACE_MAJOR_VERSION     995)
+-set(GPUOPEN_CLIENT_INTERFACE_MAJOR_VERSION 42)
+-set(GPUOPEN_CLIENT_INTERFACE_MINOR_VERSION 0)
+-set(AMD_DK_ROOT $ENV{DK_ROOT})
+-
+-set(PAL_CLOSED_SOURCE       ON)
+-set(PAL_DEVELOPER_BUILD     OFF)
+-set(PAL_BUILD_GPUOPEN       ON)
+-set(PAL_BUILD_SCPC          OFF)
+-set(PAL_BUILD_VIDEO         OFF)
+-set(PAL_BUILD_DTIF          OFF)
+-set(PAL_BUILD_OSS           ON)
+-set(PAL_BUILD_SECURITY      OFF)
+-set(PAL_SPPAP_CLOSED_SOURCE OFF)
+-set(PAL_BUILD_GFX           ON)
+-set(PAL_BUILD_NULL_DEVICE   OFF)
+-
+-
+-# The following flags force on certain ASIC support
+-# This is used for development and test purpose
+-# Please do not set following flags in staging and mainline in new ASICs
+-set(PAL_BUILD_GFX6          ON)
+-set(PAL_BUILD_GFX9          ON)
+-set(PAL_BUILD_GFX11         ON)
+-set(PAL_BUILD_NAVI31        ON)
+-set(PAL_BUILD_NAVI32        ON)
+-set(PAL_BUILD_NAVI33        ON)
+-set(PAL_BUILD_PHOENIX1      ON)
+-# Please do not set above flags in staging and mainline in new ASICs
+-
+-set(PAL_BRANCHDEFS          ON)
+-if (AMD_COMPUTE_WIN AND NOT LIB_SRC_BUILD)
+-  find_package(AMD_PAL_LIB)
+-else()
+-  find_package(AMD_PAL)
+-endif()
+-
+-find_package(AMD_HSA_LOADER)
+-
+-target_sources(rocclr PRIVATE
+-  ${ROCCLR_SRC_DIR}/device/pal/palappprofile.cpp
+-  ${ROCCLR_SRC_DIR}/device/pal/palblit.cpp
+-  ${ROCCLR_SRC_DIR}/device/pal/palconstbuf.cpp
+-  ${ROCCLR_SRC_DIR}/device/pal/palcounters.cpp
+-  ${ROCCLR_SRC_DIR}/device/pal/paldevice.cpp
+-  ${ROCCLR_SRC_DIR}/device/pal/paldeviced3d10.cpp
+-  ${ROCCLR_SRC_DIR}/device/pal/paldeviced3d11.cpp
+-  ${ROCCLR_SRC_DIR}/device/pal/paldeviced3d9.cpp
+-  ${ROCCLR_SRC_DIR}/device/pal/paldevicegl.cpp
+-  ${ROCCLR_SRC_DIR}/device/pal/palgpuopen.cpp
+-  ${ROCCLR_SRC_DIR}/device/pal/palkernel.cpp
+-  ${ROCCLR_SRC_DIR}/device/pal/palmemory.cpp
+-  ${ROCCLR_SRC_DIR}/device/pal/palprintf.cpp
+-  ${ROCCLR_SRC_DIR}/device/pal/palprogram.cpp
+-  ${ROCCLR_SRC_DIR}/device/pal/palresource.cpp
+-  ${ROCCLR_SRC_DIR}/device/pal/palblitcl.cpp
+-  ${ROCCLR_SRC_DIR}/device/pal/palsettings.cpp
+-  ${ROCCLR_SRC_DIR}/device/pal/palsignal.cpp
+-  ${ROCCLR_SRC_DIR}/device/pal/palthreadtrace.cpp
+-  ${ROCCLR_SRC_DIR}/device/pal/paltimestamp.cpp
+-  ${ROCCLR_SRC_DIR}/device/pal/palubercapturemgr.cpp
+-  ${ROCCLR_SRC_DIR}/device/pal/palvirtual.cpp)
+-
+-target_compile_definitions(rocclr PUBLIC WITH_PAL_DEVICE PAL_GPUOPEN_OCL)
+-target_link_libraries(rocclr PUBLIC pal amdhsaloader)
+-
+-# support for OGL/D3D interop
+-if(WIN32)
+-  target_link_libraries(rocclr PUBLIC dxguid.lib)
+-endif()
++# Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
++#
++# SPDX-License-Identifier: MIT
++
++# The gfx906 Windows backend implements ROCclr's device interfaces directly.
++# Its entry point is supplied by the adapter, and its command buffers use PAL 792.
++if(STRATA_PAL792_BRIDGE_DIR)
++  set(PAL_CLIENT_INTERFACE_MAJOR_VERSION 792)
++  add_subdirectory("${STRATA_PAL792_BRIDGE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/pal792")
++  find_package(AMD_HSA_LOADER REQUIRED)
++  target_compile_definitions(rocclr PUBLIC WITH_PAL_DEVICE PRIVATE STRATA_PAL792_HIP_ONLY=1)
++  target_link_libraries(rocclr PUBLIC pal amdhsaloader dxguid.lib)
++  return()
++endif()
++
++set(PAL_CLIENT "OCL")
++
++set(PAL_CLIENT_INTERFACE_MAJOR_VERSION     995)
++set(GPUOPEN_CLIENT_INTERFACE_MAJOR_VERSION 42)
++set(GPUOPEN_CLIENT_INTERFACE_MINOR_VERSION 0)
++set(AMD_DK_ROOT $ENV{DK_ROOT})
++
++set(PAL_CLOSED_SOURCE       ON)
++set(PAL_DEVELOPER_BUILD     OFF)
++set(PAL_BUILD_GPUOPEN       ON)
++set(PAL_BUILD_SCPC          OFF)
++set(PAL_BUILD_VIDEO         OFF)
++set(PAL_BUILD_DTIF          OFF)
++set(PAL_BUILD_OSS           ON)
++set(PAL_BUILD_SECURITY      OFF)
++set(PAL_SPPAP_CLOSED_SOURCE OFF)
++set(PAL_BUILD_GFX           ON)
++set(PAL_BUILD_NULL_DEVICE   OFF)
++
++
++# The following flags force on certain ASIC support
++# This is used for development and test purpose
++# Please do not set following flags in staging and mainline in new ASICs
++set(PAL_BUILD_GFX6          ON)
++set(PAL_BUILD_GFX9          ON)
++set(PAL_BUILD_GFX11         ON)
++set(PAL_BUILD_NAVI31        ON)
++set(PAL_BUILD_NAVI32        ON)
++set(PAL_BUILD_NAVI33        ON)
++set(PAL_BUILD_PHOENIX1      ON)
++# Please do not set above flags in staging and mainline in new ASICs
++
++set(PAL_BRANCHDEFS          ON)
++if (AMD_COMPUTE_WIN AND NOT LIB_SRC_BUILD)
++  find_package(AMD_PAL_LIB)
++else()
++  find_package(AMD_PAL)
++endif()
++
++find_package(AMD_HSA_LOADER)
++
++target_sources(rocclr PRIVATE
++  ${ROCCLR_SRC_DIR}/device/pal/palappprofile.cpp
++  ${ROCCLR_SRC_DIR}/device/pal/palblit.cpp
++  ${ROCCLR_SRC_DIR}/device/pal/palconstbuf.cpp
++  ${ROCCLR_SRC_DIR}/device/pal/palcounters.cpp
++  ${ROCCLR_SRC_DIR}/device/pal/paldevice.cpp
++  ${ROCCLR_SRC_DIR}/device/pal/paldeviced3d10.cpp
++  ${ROCCLR_SRC_DIR}/device/pal/paldeviced3d11.cpp
++  ${ROCCLR_SRC_DIR}/device/pal/paldeviced3d9.cpp
++  ${ROCCLR_SRC_DIR}/device/pal/paldevicegl.cpp
++  ${ROCCLR_SRC_DIR}/device/pal/palgpuopen.cpp
++  ${ROCCLR_SRC_DIR}/device/pal/palkernel.cpp
++  ${ROCCLR_SRC_DIR}/device/pal/palmemory.cpp
++  ${ROCCLR_SRC_DIR}/device/pal/palprintf.cpp
++  ${ROCCLR_SRC_DIR}/device/pal/palprogram.cpp
++  ${ROCCLR_SRC_DIR}/device/pal/palresource.cpp
++  ${ROCCLR_SRC_DIR}/device/pal/palblitcl.cpp
++  ${ROCCLR_SRC_DIR}/device/pal/palsettings.cpp
++  ${ROCCLR_SRC_DIR}/device/pal/palsignal.cpp
++  ${ROCCLR_SRC_DIR}/device/pal/palthreadtrace.cpp
++  ${ROCCLR_SRC_DIR}/device/pal/paltimestamp.cpp
++  ${ROCCLR_SRC_DIR}/device/pal/palubercapturemgr.cpp
++  ${ROCCLR_SRC_DIR}/device/pal/palvirtual.cpp)
++
++target_compile_definitions(rocclr PUBLIC WITH_PAL_DEVICE PAL_GPUOPEN_OCL)
++target_link_libraries(rocclr PUBLIC pal amdhsaloader)
++
++# support for OGL/D3D interop
++if(WIN32)
++  target_link_libraries(rocclr PUBLIC dxguid.lib)
++endif()
+diff --git a/projects/clr/rocclr/device/comgrctx.cpp b/projects/clr/rocclr/device/comgrctx.cpp
+--- a/projects/clr/rocclr/device/comgrctx.cpp
++++ b/projects/clr/rocclr/device/comgrctx.cpp
+@@ -8,13 +8,42 @@
+ #include "utils/flags.hpp"
+ #include "comgrctx.hpp"
+ 
++#if defined(_WIN64) && defined(STRATA_PAL792_SDK_COMGR_ALIAS)
++#include <windows.h>
++#include <string>
++#endif
++
+ namespace amd {
++#if defined(_WIN64) && defined(STRATA_PAL792_SDK_COMGR_ALIAS)
++static HMODULE LoadPrivateComgr() {
++  HMODULE runtime = nullptr;
++  if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
++                              GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
++                          reinterpret_cast<LPCWSTR>(&Comgr::LoadLib), &runtime)) {
++    return nullptr;
++  }
++  std::wstring path(32768, L'\0');
++  const DWORD length = GetModuleFileNameW(runtime, path.data(), static_cast<DWORD>(path.size()));
++  if (length == 0 || length >= path.size()) return nullptr;
++  path.resize(length);
++  const auto separator = path.find_last_of(L"\\/");
++  if (separator == std::wstring::npos) return nullptr;
++  path.replace(separator + 1, std::wstring::npos, L"" COMGR_DLL_NAME);
++  // COMGR depends on the MSVC runtime shipped alongside this DLL.
++  return LoadLibraryExW(path.c_str(), nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR |
++                                               LOAD_LIBRARY_SEARCH_SYSTEM32);
++}
++#endif
++
+ std::once_flag Comgr::initialized;
+ ComgrEntryPoints Comgr::cep_;
+ bool Comgr::is_ready_ = false;
+ 
+ bool Comgr::LoadLib() {
+ #if defined(COMGR_DYN_DLL)
++#if defined(_WIN64) && defined(STRATA_PAL792_SDK_COMGR_ALIAS)
++  cep_.handle = LoadPrivateComgr();
++#else
+ #if defined(_WIN64) && defined(COMGR_DLL_NAME)
+   // Use CMake-configured DLL name on 64-bit Windows
+   static const char* comgr_lib_name = COMGR_DLL_NAME;
+@@ -25,6 +54,7 @@
+                   WINDOWS_SWITCH("amd_comgr.dll", "libamd_comgr.so.3"));
+ #endif
+   cep_.handle = Os::loadLibrary(comgr_lib_name);
++#endif
+   if (nullptr == cep_.handle) {
+     ClPrint(amd::LOG_ERROR, amd::LOG_CODE, "Failed to load COMGR library.");
+     return false;
+diff --git a/projects/clr/rocclr/device/devhostcall.cpp b/projects/clr/rocclr/device/devhostcall.cpp
+--- a/projects/clr/rocclr/device/devhostcall.cpp
++++ b/projects/clr/rocclr/device/devhostcall.cpp
+@@ -29,6 +29,11 @@
+ #endif
+ 
+ namespace amd {
++
++// A WDDM allocator servicing a running kernel must be able to allocate or
++// release memory while that kernel's submitting thread waits for its fence.
++thread_local bool insideHostcallDevMem = false;
++bool IsHostcallDevMem() noexcept { return insideHostcallDevMem; }
+ 
+ #ifndef USE_NEW_HOSTCALL_IMPL
+ PacketHeader* HostcallBuffer::getHeader(uint64_t ptr) const {
+@@ -77,11 +82,15 @@
+       }
+       return;
+     case SERVICE_DEVMEM: {
++      struct RequestScope {
++        RequestScope() { insideHostcallDevMem = true; }
++        ~RequestScope() { insideHostcallDevMem = false; }
++      } requestScope;
+       guarantee(payload[0] != 0 || payload[1] != 0, "Both payloads cannot be 0 \n");
+       if (payload[0]) {
+-        amd::Memory* mem = amd::MemObjMap::FindMemObj(reinterpret_cast<void*>(payload[0]));
+-        if (mem) {
+-          const_cast<amd::Device*>(&dev)->RemoveHostcallMemory(mem);
++        size_t offset = 0;
++        amd::Memory* mem = amd::MemObjMap::FindMemObj(reinterpret_cast<void*>(payload[0]), &offset);
++        if (mem && offset == 0 && const_cast<amd::Device&>(dev).RemoveHostcallMemory(mem)) {
+           amd::MemObjMap::RemoveMemObj(reinterpret_cast<void*>(payload[0]));
+           mem->release();
+         } else {
+@@ -96,7 +105,6 @@
+         if (buf) {
+           if (buf->create()) {
+             device::Memory* dm = buf->getDeviceMemory(dev);
+-#ifdef USE_NEW_HOSTCALL_IMPL
+             if (dm != nullptr) {
+               va = dm->virtualAddress();
+             }
+@@ -106,11 +114,6 @@
+             } else {
+               buf->release();
+             }
+-#else  // !USE_NEW_HOSTCALL_IMPL
+-            va = dm->virtualAddress();
+-            amd::MemObjMap::AddMemObj(reinterpret_cast<void*>(va), buf);
+-            const_cast<amd::Device*>(&dev)->TrackHostcallMemory(buf);
+-#endif  // USE_NEW_HOSTCALL_IMPL
+           } else {
+             buf->release();
+           }
+@@ -465,7 +468,7 @@
+       return;
+     }
+ 
+-    if (!idle()) {
++    {
+       amd::ScopedLock lock{listenerLock};
+ 
+       for (auto ii : buffers_) {
+@@ -512,16 +515,12 @@
+ 
+ bool HostcallListener::initSignal(const amd::Device& dev) {
+   doorbell_ = dev.createSignal();
+-#ifdef USE_NEW_HOSTCALL_IMPL
+   if (doorbell_ == nullptr || !initDevice(dev)) {
+     delete doorbell_;
+     doorbell_ = nullptr;
+     devices_.clear();
+     return false;
+   }
+-#else  // !USE_NEW_HOSTCALL_IMPL
+-  initDevice(dev);
+-#endif  // USE_NEW_HOSTCALL_IMPL
+ #if DEVICE_ADDRESS_SANITIZER
+   urilocator = dev.createUriLocator();
+ #endif
+diff --git a/projects/clr/rocclr/device/devhostcall.hpp b/projects/clr/rocclr/device/devhostcall.hpp
+--- a/projects/clr/rocclr/device/devhostcall.hpp
++++ b/projects/clr/rocclr/device/devhostcall.hpp
+@@ -65,6 +65,7 @@
+  *          the packets and their headers.
+  */
+ size_t getHostcallBufferSize(uint32_t num_packets);
++bool IsHostcallDevMem() noexcept;
+ 
+ /** \brief Return the required alignment for a hostcall buffer.
+  */
+diff --git a/projects/clr/rocclr/device/device.cpp b/projects/clr/rocclr/device/device.cpp
+--- a/projects/clr/rocclr/device/device.cpp
++++ b/projects/clr/rocclr/device/device.cpp
+@@ -350,13 +350,14 @@
+     101);
+ 
+ 
+-void MemObjMap::AddMemObj(const void* k, amd::Memory* v) {
++bool MemObjMap::AddMemObj(const void* k, amd::Memory* v) {
+   std::unique_lock lock(AllocatedLock_);
+   auto rval = MemObjMap_.insert({reinterpret_cast<uintptr_t>(k), v});
+   if (!rval.second) {
+     ClPrint(amd::LOG_DETAIL_DEBUG, amd::LOG_MEM, "Memobj map already has an entry for ptr: 0x%x",
+                       reinterpret_cast<uintptr_t>(k));
+   }
++  return rval.second;
+ }
+ 
+ void MemObjMap::RemoveMemObj(const void* k) {
+@@ -365,7 +366,31 @@
+   guarantee(rval == 1, "Memobj map does not have ptr: 0x%x", reinterpret_cast<uintptr_t>(k));
+ }
+ 
+-MemObjMap::LookupResult MemObjMap::findMemObjNoLock(const void* ptr, Device* dev) {
++void MemObjMap::RemoveMemObjIfSame(const void* address, const amd::Memory* object) {
++  std::unique_lock lock(AllocatedLock_);
++  auto it = MemObjMap_.find(reinterpret_cast<uintptr_t>(address));
++  if (it != MemObjMap_.end() && it->second == object) MemObjMap_.erase(it);
++}
++
++bool MemObjMap::TryAddMemObjRange(amd::Memory* object) {
++  const auto base = reinterpret_cast<uintptr_t>(object->getSvmPtr());
++  const size_t size = object->getSize();
++  if (!base || !size || size - 1 > UINTPTR_MAX - base) return false;
++  std::unique_lock lock(AllocatedLock_);
++  const auto next = MemObjMap_.lower_bound(base);
++  if (next != MemObjMap_.end() && next->first - base < size) return false;
++  if (next != MemObjMap_.begin()) {
++    const auto prev = std::prev(next);
++    auto* mem = prev->second;
++    const auto span = (mem->getMemFlags() & ROCCLR_MEM_PHYMEM)
++                        ? sizeof(mem->getUserData().hsa_handle) : mem->getSize();
++    if (base - prev->first < span) return false;
++  }
++  MemObjMap_.emplace_hint(next, base, object);
++  return true;
++}
++
++MemObjMap::LookupResult MemObjMap::findMemObjNoLock(const void* ptr, const Device* dev) {
+   uintptr_t key = reinterpret_cast<uintptr_t>(ptr);
+ 
+   // First search the global map using upper_bound
+@@ -391,7 +416,7 @@
+   return {nullptr, 0};
+ }
+ 
+-amd::Memory* MemObjMap::FindMemObj(const void* k, size_t* offset, Device* dev) {
++amd::Memory* MemObjMap::FindMemObj(const void* k, size_t* offset, const Device* dev) {
+   std::shared_lock lock(AllocatedLock_);
+   auto result = findMemObjNoLock(k, dev);
+   if (offset != nullptr) {
+@@ -511,23 +536,32 @@
+   dst_offset = dst_result.offset;
+ }
+ 
+-void MemObjMap::UpdateAccess(amd::Device* peerDev) {
+-  if (peerDev == nullptr) {
+-    return;
+-  }
+-  // Provides access to all memory allocated on peerDev but
+-  // hsa_amd_agents_allow_access was not called because there was no peer
+-  std::shared_lock lock(AllocatedLock_);
+-  for (auto it : MemObjMap_) {
+-    const std::vector<Device*>& devices = it.second->getContext().devices();
+-    if (devices.size() == 1 && devices[0] == peerDev) {
+-      device::Memory* devMem = it.second->getDeviceMemory(*devices[0]);
+-      if (!devMem->getAllowedPeerAccess()) {
+-        peerDev->deviceAllowAccess(reinterpret_cast<void*>(it.first));
+-        devMem->setAllowedPeerAccess(true);
+-      }
+-    }
+-  }
++bool MemObjMap::UpdateAccess(amd::Device* peerDev) try {
++  if (!peerDev) return false;
++  // A backend may look up the address in this same map. Pin allocations under the
++  // registry lock and drop the lock before invoking the backend.
++  auto release = [](amd::Memory* memory) { memory->release(); };
++  using Retained = std::unique_ptr<amd::Memory, decltype(release)>;
++  std::vector<std::pair<uintptr_t, Retained>> allocations;
++  {
++    std::shared_lock lock(AllocatedLock_);
++    for (const auto& [address, memory] : MemObjMap_) {
++      const auto& devices = memory->getContext().devices();
++      if (devices.size() != 1 || devices.front() != peerDev) continue;
++      memory->retain();
++      allocations.emplace_back(address, Retained(memory, release));
++    }
++  }
++  for (const auto& [address, memory] : allocations) {
++    auto* devMem = memory->getDeviceMemory(*peerDev);
++    if (!devMem) return false;
++    if (devMem->getAllowedPeerAccess()) continue;
++    if (!peerDev->deviceAllowAccess(reinterpret_cast<void*>(address))) return false;
++    devMem->setAllowedPeerAccess(true);
++  }
++  return true;
++} catch (const std::bad_alloc&) {
++  return false;
+ }
+ 
+ void MemObjMap::Purge(amd::Device* dev) {
+@@ -573,6 +607,19 @@
+             reinterpret_cast<uintptr_t>(k));
+ }
+ 
++void MemObjMap::RemoveVirtualBufferEntries(const amd::Memory& owner) {
++  const auto key = reinterpret_cast<uintptr_t>(owner.getSvmPtr());
++  std::unique_lock lock(AllocatedLock_);
++  auto reservation = VirtualMemObjMap_.find(key);
++  if (reservation != VirtualMemObjMap_.end() && reservation->second == &owner)
++    VirtualMemObjMap_.erase(reservation);
++  // A graph without a free node may have registered the reservation itself
++  // for graph validation. Leave a subsequently registered allocation alone.
++  auto mapped = MemObjMap_.find(key);
++  if (mapped != MemObjMap_.end() && mapped->second == &owner)
++    MemObjMap_.erase(mapped);
++}
++
+ amd::Memory* MemObjMap::FindVirtualMemObj(const void* k) {
+   std::shared_lock lock(AllocatedLock_);
+   uintptr_t key = reinterpret_cast<uintptr_t>(k);
+@@ -869,6 +916,22 @@
+     // If returned true, either HSA not installed or HSA stack
+     //                   successfully initialized.
+     ret = roc::Device::init();
++#if defined(STRATA_PAL792_HIP_ONLY) && defined(WITH_PAL_DEVICE) && defined(_WIN32)
++    // NoGpu is a successful HIP initialization. In automatic mode it still
++    // has to give the other backend a chance to enumerate physical devices.
++    if (GPU_ENABLE_PAL == 2 && numDevices(CL_DEVICE_TYPE_GPU, false) == 0) {
++      ret = false;
++    }
++    if (!ret) {
++      // A late failure (e.g. creating the shared context) can occur after
++      // publishing devices. Release them before switching backend or retrying.
++      destroyRegisteredDevices();
++      roc::Device::tearDown();
++      if (GPU_ENABLE_PAL == 0) {
++        return false;
++      }
++    }
++#endif
+     if (!ret) {
+       // abort() commentted because this is the only indication
+       // that KFD is not installed.
+@@ -889,7 +952,9 @@
+     if (!amd::IS_HIP) {
+       ret |= roc::NullDevice::init();
+     }
+-    ClPrint(amd::LOG_INFO, amd::LOG_INIT, "ROCr backend initialized");
++    if (ret && GPU_ENABLE_PAL == 0) {
++      ClPrint(amd::LOG_INFO, amd::LOG_INIT, "ROCr backend initialized");
++    }
+   }
+ #endif  // WITH_HSA_DEVICE
+ #if defined(WITH_PAL_DEVICE)
+@@ -900,8 +965,11 @@
+         AMD_DIRECT_DISPATCH = false;
+       }
+     }
+-    ret |= PalDeviceLoad();
+-    ClPrint(amd::LOG_INFO, amd::LOG_INIT, "PAL backend initialized");
++    const bool pal_ready = PalDeviceLoad();
++    ret |= pal_ready;
++    if (pal_ready) {
++      ClPrint(amd::LOG_INFO, amd::LOG_INIT, "PAL backend initialized");
++    }
+   }
+ #endif  // WITH_PAL_DEVICE
+   return ret;
+@@ -913,13 +981,7 @@
+   // Scan for device-side leaks before ~Device frees the heap slabs.
+   reportAllDeviceMemoryLeaks();
+ #endif
+-  if (devices_ != nullptr) {
+-    for (uint i = 0; i < devices_->size(); ++i) {
+-      delete devices_->at(i);
+-    }
+-    devices_->clear();
+-    delete devices_;
+-  }
++  destroyRegisteredDevices();
+ #if defined(WITH_HSA_DEVICE)
+   roc::Device::tearDown();
+ #endif  // WITH_HSA_DEVICE
+@@ -928,6 +990,16 @@
+     PalDeviceUnload();
+   }
+ #endif  // WITH_PAL_DEVICE
++}
++
++void Device::destroyRegisteredDevices() {
++  if (devices_ != nullptr) {
++    for (auto* device : *devices_) {
++      delete device;
++    }
++    delete devices_;
++    devices_ = nullptr;
++  }
+ }
+ 
+ Device::Device()
+@@ -1025,18 +1097,16 @@
+     devices_ = new std::vector<Device*>;
+   }
+ 
+-  if (info_.available_) {
+-    static bool defaultIsAssigned = false;
+-    if (!defaultIsAssigned && online_) {
+-      defaultIsAssigned = true;
+-      info_.type_ |= CL_DEVICE_TYPE_DEFAULT;
+-    }
+-  }
+   if (isOnline()) {
++    bool defaultIsAssigned = false;
+     for (const auto& dev : devices()) {
+       if (dev->isOnline()) {
+         index_++;
++        defaultIsAssigned |= (dev->info().type_ & CL_DEVICE_TYPE_DEFAULT) != 0;
+       }
++    }
++    if (!defaultIsAssigned && info_.available_) {
++      info_.type_ |= CL_DEVICE_TYPE_DEFAULT;
+     }
+   }
+   devices_->push_back(this);
+@@ -1164,27 +1234,57 @@
+ }
+ 
+ 
+-bool Device::enableP2P(amd::Device* ptrDev) {
++bool Device::enableP2P(amd::Device* ptrDev) { return enableP2P(ptrDev, true); }
++
++bool Device::enableP2P(amd::Device* ptrDev, bool implicitIpc) {
+   assert(ptrDev != nullptr);
+   std::scoped_lock lock(lockP2P_);
+-  Device* peerDev = static_cast<Device*>(ptrDev);
+-  if (std::find(enabled_p2p_devices_.begin(), enabled_p2p_devices_.end(), peerDev) ==
+-      enabled_p2p_devices_.end()) {
+-    enabled_p2p_devices_.push_back(peerDev);
+-    // Update access to all old allocations
+-    amd::MemObjMap::UpdateAccess(static_cast<amd::Device*>(this));
+-  }
++  auto it = std::find_if(enabled_p2p_devices_.begin(), enabled_p2p_devices_.end(),
++                         [ptrDev](const EnabledPeer& peer) { return peer.device == ptrDev; });
++  if (it != enabled_p2p_devices_.end()) {
++    it->implicitIpc |= implicitIpc;
++    return true;
++  }
++  try {
++    enabled_p2p_devices_.push_back({ptrDev, implicitIpc});
++  } catch (const std::bad_alloc&) { return false; }
++  if (!amd::MemObjMap::UpdateAccess(this)) {
++    enabled_p2p_devices_.pop_back();
++    return false;
++  }
++  hasEnabledPeers_.store(true, std::memory_order_release);
+   return true;
+ }
+ 
+ bool Device::disableP2P(amd::Device* ptrDev) {
+   assert(ptrDev != nullptr);
+   std::scoped_lock lock(lockP2P_);
+-  Device* peerDev = static_cast<Device*>(ptrDev);
+-  // if device is present then remove
+-  auto it = std::find(enabled_p2p_devices_.begin(), enabled_p2p_devices_.end(), peerDev);
+-  if (it != enabled_p2p_devices_.end()) {
++  auto it = std::find_if(enabled_p2p_devices_.begin(), enabled_p2p_devices_.end(),
++                         [ptrDev](const EnabledPeer& peer) { return peer.device == ptrDev; });
++  if (it != enabled_p2p_devices_.end() && !it->implicitIpc) {
+     enabled_p2p_devices_.erase(it);
++    hasEnabledPeers_.store(!enabled_p2p_devices_.empty(), std::memory_order_release);
++  }
++  return true;
++}
++
++bool Device::registerSvmAllocation(amd::Memory& memory) const {
++  // Publish a new allocation on the same side of the enable snapshot as its grant.
++  std::scoped_lock lock(lockP2P_);
++  auto* address = memory.getSvmPtr();
++  try {
++    if (!amd::MemObjMap::AddMemObj(address, &memory)) return false;
++  } catch (const std::bad_alloc&) {
++    return false;
++  }
++  const auto& devices = memory.getContext().devices();
++  if (devices.size() == 1 && devices.front() == this && isP2pEnabled()) {
++    auto* view = memory.getDeviceMemory(*this, false);
++    if (!view || !deviceAllowAccess(address)) {
++      amd::MemObjMap::RemoveMemObj(address);
++      return false;
++    }
++    view->setAllowedPeerAccess(true);
+   }
+   return true;
+ }
+@@ -1277,11 +1377,11 @@
+ 
+ // ================================================================================================
+ bool Device::IpcAttach(const char* handle, size_t mem_size, size_t mem_offset, unsigned int flags,
+-                       void** dev_ptr) const {
++                       void** dev_ptr, amd::Memory** pool_mapping) const {
+   amd::Memory* amd_mem_obj = nullptr;
+ 
+   // Create an amd Memory object for the handle
+-  amd_mem_obj = new (context()) amd::IpcBuffer(context(), flags, mem_offset, mem_size, handle);
++  amd_mem_obj = new (context()) amd::IpcBuffer(context(), flags, mem_offset, mem_size, handle, true);
+   if (amd_mem_obj == nullptr) {
+     LogError("failed to create a mem object!");
+     return false;
+@@ -1291,6 +1391,18 @@
+     LogError("failed to create a svm hidden buffer!");
+     amd_mem_obj->release();
+     return false;
++  }
++
++  if (pool_mapping) {
++    // Each imported pool owns the HIP allocation it later frees. Do not replace
++    // an existing live IPC mapping at the same VA or hand out its ownership.
++    if (!amd::MemObjMap::TryAddMemObjRange(amd_mem_obj)) {
++      amd_mem_obj->release();
++      return false;
++    }
++    *pool_mapping = amd_mem_obj;
++    *dev_ptr = amd_mem_obj->getSvmPtr();
++    return true;
+   }
+ 
+   auto mem_obj_exist = amd::MemObjMap::FindMemObj(amd_mem_obj->getSvmPtr());
+@@ -1334,12 +1446,8 @@
+     orig_dev_ptr = amd_mem_obj->getSvmPtr();
+   } else if (amd_mem_obj->getHostMem() != nullptr) {
+     orig_dev_ptr = amd_mem_obj->getHostMem();
+-  } else {
+-    ShouldNotReachHere();
+-  }
+-  if (amd::MemObjMap::FindMemObj(orig_dev_ptr)) {
+-    amd::MemObjMap::RemoveMemObj(orig_dev_ptr);
+-  }
++  }
++  if (orig_dev_ptr) amd::MemObjMap::RemoveMemObjIfSame(orig_dev_ptr, amd_mem_obj);
+ }
+ 
+ std::vector<amd::CommandQueue*> Device::getActiveQueues() {
+@@ -1394,12 +1502,14 @@
+ }
+ 
+ // ================================================================================================
+-void Device::RemoveHostcallMemory(amd::Memory* memory) {
++bool Device::RemoveHostcallMemory(amd::Memory* memory) {
+   auto it =
+       std::find(hostcall_allocated_memories_.begin(), hostcall_allocated_memories_.end(), memory);
+   if (it != hostcall_allocated_memories_.end()) {
+     hostcall_allocated_memories_.erase(it);
+-  }
++    return true;
++  }
++  return false;
+ }
+ 
+ void Device::ClearHostcallMemories() { hostcall_allocated_memories_.clear(); }
+diff --git a/projects/clr/rocclr/device/device.hpp b/projects/clr/rocclr/device/device.hpp
+--- a/projects/clr/rocclr/device/device.hpp
++++ b/projects/clr/rocclr/device/device.hpp
+@@ -6,6 +6,9 @@
+ 
+ #ifndef DEVICE_HPP_
+ #define DEVICE_HPP_
++
++// ROCr IPC memory handle width, also used by the platform memory declarations.
++#define AMD_IPC_MEM_HANDLE_SIZE 32
+ 
+ #include "top.hpp"
+ #include <atomic>
+@@ -1017,9 +1020,10 @@
+     AllowedPeerAccess = 0x00000040,       //!< Memory can be accessed from peer
+     PersistentMap = 0x00000080            //!< Map Persistent memory
+   };
+-  uint flags_;  //!< Memory object flags
+-
+-  MemAccess memAccess_;  //!< Memory Access flag
++  std::atomic<uint> flags_;  //!< Also read by queue workers during peer grants.
++
++  // Queue workers read the permission concurrently with host VMM changes.
++  std::atomic<MemAccess> memAccess_;
+ 
+   amd::Memory* owner_;  //!< The Memory instance that we cache,
+                         //!< or NULL if we're device-private workspace.
+@@ -1465,9 +1469,6 @@
+ }  // namespace amd::device
+ 
+ namespace amd {
+-/*! IHIP IPC MEMORY Structure */
+-#define AMD_IPC_MEM_HANDLE_SIZE 32
+-
+ typedef enum SyncPolicy { Auto = 1, Spin = 2, Yield = 3, Blocking = 4 } SyncPolicy;
+ 
+ //! MemoryObject map lookup  class
+@@ -1489,13 +1490,15 @@
+     }
+   };
+   //!< add the host mem pointer and buffer in the container
+-  static void AddMemObj(const void* k, amd::Memory* v);
++  static bool AddMemObj(const void* k, amd::Memory* v);
+ 
+   //!< Remove an entry of mem object from the container
+   static void RemoveMemObj(const void* k);
++  static bool TryAddMemObjRange(amd::Memory* object);
++  static void RemoveMemObjIfSame(const void* address, const amd::Memory* object);
+ 
+   //!< Find the mem object based on the input pointer, outputs the offset
+-  static amd::Memory* FindMemObj(const void* k, size_t* offset = nullptr, Device* dev = nullptr);
++  static amd::Memory* FindMemObj(const void* k, size_t* offset = nullptr, const Device* dev = nullptr);
+   //!< Find any registered mem object whose range overlaps [ptr, ptr + size).
+   static amd::Memory* FindOverlap(const void* ptr, size_t size);
+   //!< Batched version: find multiple mem objects in one lock acquisition
+@@ -1515,7 +1518,7 @@
+                               amd::Memory*& src_memory, amd::Memory*& dst_memory,
+                               size_t& src_offset, size_t& dst_offset,
+                               Device* dev = nullptr);
+-  static void UpdateAccess(amd::Device* peerDev);
++  static bool UpdateAccess(amd::Device* peerDev);
+   //!< Purge all user allocated memories on the given device
+   static void Purge(amd::Device* dev);
+   //!< Same as AddMemObj but for virtual addressing
+@@ -1523,6 +1526,7 @@
+ 
+   //!< Same as RemoveMemObj but for virtual addressing
+   static void RemoveVirtualMemObj(const void* k);
++  static void RemoveVirtualBufferEntries(const amd::Memory& owner);
+   //!< Same as FindMemObj but for virtual addressing
+   static amd::Memory* FindVirtualMemObj(const void* k);
+ 
+@@ -1547,7 +1551,7 @@
+   };
+ 
+   //!< Core lookup helper used by all FindMemObj* functions. Caller must hold AllocatedLock_.
+-  static LookupResult findMemObjNoLock(const void* ptr, Device* dev);
++  static LookupResult findMemObjNoLock(const void* ptr, const Device* dev);
+ 
+   //!< the mem object<->hostptr information container
+   static std::map<uintptr_t, amd::Memory*> MemObjMap_;
+@@ -1998,8 +2002,11 @@
+   }
+ 
+   bool enableP2P(amd::Device* ptrDev);
++  bool enableP2P(amd::Device* ptrDev, bool implicitIpc);
+ 
+   bool disableP2P(amd::Device* ptrDev);
++  bool registerSvmAllocation(amd::Memory& memory) const;
++  bool isP2pEnabled() const { return hasEnabledPeers_.load(std::memory_order_acquire); }
+ 
+   /**
+    * @copydoc amd::Context::hostFree
+@@ -2227,6 +2234,9 @@
+     return false;
+   }
+ 
++  // Fixed host mappings can accept ordered prefetch hints without pageable HMM.
++  virtual bool supportsManagedPrefetch() const { return info().hmmSupported_; }
++
+   //! Returns current scratch limit of the device. Valid only on rocm device.
+   virtual size_t ScratchLimitCurrent() const { return 0; }
+ 
+@@ -2375,7 +2385,7 @@
+   bool IpcCreate(void* dev_ptr, size_t* mem_size, char* handle, size_t* mem_offset) const;
+ 
+   bool IpcAttach(const char* handle, size_t mem_size, size_t mem_offset, unsigned int flags,
+-                 void** dev_ptr) const;
++                 void** dev_ptr, amd::Memory** pool_mapping = nullptr) const;
+ 
+   void IpcDetach(amd::Memory* amd_mem_obj) const;
+ 
+@@ -2472,7 +2482,7 @@
+   void TrackHostcallMemory(amd::Memory* memory);
+ 
+   // Removes a memory object from hostcall tracking.
+-  void RemoveHostcallMemory(amd::Memory* memory);
++  bool RemoveHostcallMemory(amd::Memory* memory);
+ 
+   //! Clears hostcall memory tracking list without releasing.
+   void ClearHostcallMemories();
+@@ -2506,7 +2516,10 @@
+   static amd::Context* glb_ctx_;              //!< Global context with all devices
+   static std::recursive_mutex p2p_stage_ops_;  //!< Lock to serialise cache for the P2P resources
+   static Memory* p2p_stage_;                  //!< Staging resources
+-  std::vector<Device*> enabled_p2p_devices_;  //!< List of user enabled P2P devices for this device
++  // IPC lazily grants access independently of the public HIP enable/disable pair.
++  struct EnabledPeer { Device* device; bool implicitIpc; };
++  std::vector<EnabledPeer> enabled_p2p_devices_;
++  std::atomic<bool> hasEnabledPeers_{false};
+ 
+   std::once_flag heap_initialized_;  //!< Heap buffer initialization flag
+   std::once_flag heap_allocated_;    //!< Heap buffer allocation flag
+@@ -2528,6 +2541,7 @@
+   static AppProfile* rocAppProfile_;
+ #endif
+ 
++  static void destroyRegisteredDevices();
+   static std::vector<Device*>* devices_;  //!< All known devices
+   static std::recursive_mutex lockP2P_;
+   std::recursive_mutex* vaCacheAccess_;               //!< Lock to serialize VA caching access
+diff --git a/projects/clr/rocclr/device/pal/palsignal.cpp b/projects/clr/rocclr/device/pal/palsignal.cpp
+--- a/projects/clr/rocclr/device/pal/palsignal.cpp
++++ b/projects/clr/rocclr/device/pal/palsignal.cpp
+@@ -109,7 +109,11 @@
+     Pal::Result result = Pal::Result::Success;
+ 
+     float timeoutInSec = timeout / (1000 * 1000);
++#if PAL_CLIENT_INTERFACE_MAJOR_VERSION == 792
++    result = event_.Wait(timeoutInSec);
++#else
+     result = event_.Wait(Util::fseconds{timeoutInSec});
++#endif
+ 
+     if ((result != Pal::Result::Success) && (result != Pal::Result::Timeout)) {
+       return -1;
+diff --git a/projects/clr/rocclr/device/pal/palvirtual.cpp b/projects/clr/rocclr/device/pal/palvirtual.cpp
+--- a/projects/clr/rocclr/device/pal/palvirtual.cpp
++++ b/projects/clr/rocclr/device/pal/palvirtual.cpp
+@@ -933,9 +933,11 @@
+   createInfo.allocInfo[Pal::EmbeddedDataAlloc].allocSize = 256 * Ki;
+   createInfo.allocInfo[Pal::EmbeddedDataAlloc].suballocSize = 64 * Ki;
+ 
++#if PAL_CLIENT_INTERFACE_MAJOR_VERSION >= 803
+   createInfo.allocInfo[Pal::LargeEmbeddedDataAlloc].allocHeap = Pal::GpuHeapGartUswc;
+   createInfo.allocInfo[Pal::LargeEmbeddedDataAlloc].allocSize = 64 * Ki;
+   createInfo.allocInfo[Pal::LargeEmbeddedDataAlloc].suballocSize = 32 * Ki;
++#endif
+ 
+   createInfo.allocInfo[Pal::GpuScratchMemAlloc].allocHeap = Pal::GpuHeapInvisible;
+   createInfo.allocInfo[Pal::GpuScratchMemAlloc].allocSize = 64 * Ki;
+@@ -1948,6 +1950,20 @@
+     dstDevMem = static_cast<pal::Memory*>(
+         cmd.destination().getDeviceMemory(*cmd.destination().getContext().devices()[0]));
+     p2pAllowed = false;
++  }
++
++  // Staging copies use separate transfer queues. Submit and finish the current
++  // compute work first so those queues cannot read unfinished output.
++  // Backported from ROCm/rocm-systems PR #10553.
++  if (!p2pAllowed) {
++    auto& computeQueue = queue(MainEngine);
++    const uint submission = computeQueue.submit(true);
++    if (submission == GpuEvent::InvalidID || !computeQueue.waitForEvent(submission)) {
++      LogError("Failed to synchronize compute before staged P2P transfer");
++      cmd.setStatus(CL_OUT_OF_RESOURCES);
++      profilingEnd(cmd);
++      return;
++    }
+   }
+ 
+   // Synchronize source and destination memory
+@@ -2721,13 +2737,15 @@
+ 
+     queue->profilingBegin(vcmd);
+ 
+-    static_cast<KernelBlitManager&>(queue->blitMgr()).RunGwsInit(workgroups);
+-    queue->addBarrier(RgpSqqtBarrierReason::PostDeviceEnqueue);
+-
+-    // Submit kernel to HW
+-    if (!queue->submitKernelInternal(vcmd.sizes(), vcmd.kernel(), vcmd.parameters(), false,
+-                                     vcmd.sharedMemBytes())) {
++    if (dev().settings().gwsInitSupported_ &&
++        !static_cast<KernelBlitManager&>(queue->blitMgr()).RunGwsInit(workgroups)) {
+       vcmd.setStatus(CL_INVALID_OPERATION);
++    } else {
++      queue->addBarrier(RgpSqqtBarrierReason::PostDeviceEnqueue);
++      if (!queue->submitKernelInternal(vcmd.sizes(), vcmd.kernel(), vcmd.parameters(), false,
++                                       vcmd.sharedMemBytes())) {
++        vcmd.setStatus(CL_INVALID_OPERATION);
++      }
+     }
+ 
+     queue->profilingEnd(vcmd);
+@@ -3381,12 +3399,9 @@
+     //! @todo: Check if really need a lock
+     std::scoped_lock lock(execution());
+     for (uint i = 0; i < AllEngines; ++i) {
++      // flushDMA invalidates completed events. Keep a pending event so subsequent
++      // compute and SDMA submissions can still wait for each other.
+       flushDMA(i);
+-      // Reset event so we won't try to wait again,
+-      // if runtime didn't submit any commands
+-      //! @note: it's safe to invalidate events, since
+-      //! we already saved them with the batch creation step above
+-      events_[i].invalidate();
+     }
+   }
+ 
+diff --git a/projects/clr/rocclr/device/pal/palvirtual.hpp b/projects/clr/rocclr/device/pal/palvirtual.hpp
+--- a/projects/clr/rocclr/device/pal/palvirtual.hpp
++++ b/projects/clr/rocclr/device/pal/palvirtual.hpp
+@@ -156,8 +156,12 @@
+           amd::Os::yield();
+           continue;
+         }
+-        result = iDev_->WaitForFences(1, &iCmdFences_[cbId], true,
+-                                      std::chrono::nanoseconds{WaitTimeoutInNsec});
++#if PAL_CLIENT_INTERFACE_MAJOR_VERSION == 792
++        constexpr auto fenceTimeout = WaitTimeoutInNsec;
++#else
++        constexpr auto fenceTimeout = std::chrono::nanoseconds{WaitTimeoutInNsec};
++#endif
++        result = iDev_->WaitForFences(1, &iCmdFences_[cbId], true, fenceTimeout);
+         if (Pal::Result::Success == result) {
+           break;
+         } else if ((Pal::Result::NotReady == result) || (Pal::Result::Timeout == result)) {
+diff --git a/projects/clr/rocclr/elf/elf.cpp b/projects/clr/rocclr/elf/elf.cpp
+--- a/projects/clr/rocclr/elf/elf.cpp
++++ b/projects/clr/rocclr/elf/elf.cpp
+@@ -821,13 +821,9 @@
+ 
+   // end = off + sz, returns false on overflow.
+   auto checked_end = [](uint64_t off, uint64_t sz, uint64_t& end) -> bool {
+-#if __has_builtin(__builtin_add_overflow)
+-    return !__builtin_add_overflow(off, sz, &end);
+-#else
+     if (off > ~uint64_t(0) - sz) return false;
+     end = off + sz;
+     return true;
+-#endif
+   };
+ 
+   auto ehdr = static_cast<const Elf64_Ehdr*>(emi);
+diff --git a/projects/clr/rocclr/platform/command.cpp b/projects/clr/rocclr/platform/command.cpp
+--- a/projects/clr/rocclr/platform/command.cpp
++++ b/projects/clr/rocclr/platform/command.cpp
+@@ -129,6 +129,13 @@
+     if (callbacks_ != (CallBackEntry*)0) {
+       processCallbacks(status);
+     }
++#ifdef STRATA_PAL792_STREAM_ERRORS
++    if (status < CL_COMPLETE && device_ != nullptr && command().queue() != nullptr) {
++      if (!command().queue()->streamErrors().publish(status_, currentStatus, status, streamErrorGeneration_)) {
++        return false;
++      }
++    } else
++#endif
+     if (!status_.compare_exchange_strong(currentStatus, status, std::memory_order_relaxed)) {
+       // Somebody else beat us to it, let them deal with the release/signal.
+       return false;
+@@ -379,6 +386,15 @@
+ }
+ 
+ // ================================================================================================
++#ifdef STRATA_PAL792_STREAM_ERRORS
++bool Command::awaitDependency(Event& event) const {
++  if (event.awaitCompletion()) return true;
++  // A default-stream ordering marker only requires prior commands to reach a terminal state.
++  // A failed explicit event dependency or an unsuccessful wait on a pending event still fails.
++  return orderingWait_ && event.status() <= CL_COMPLETE;
++}
++#endif
++
+ void Command::enqueue() {
+   assert(queue_ != NULL && "Cannot be enqueued");
+ 
+@@ -536,10 +552,11 @@
+       // current device and source device are not same hence
+       // explicit allow access is needed for P2P access
+       device::Memory* mem = memory_->getDeviceMemory(*srcDevices[0]);
++      if (mem == nullptr) return false;
+       if (!mem->getAllowedPeerAccess()) {
+         void* dst = reinterpret_cast<void*>(mem->virtualAddress());
+         bool status = srcDevices[0]->deviceAllowAccess(dst);
+-        mem->setAllowedPeerAccess(true);
++        if (status) mem->setAllowedPeerAccess(true);
+         return status;
+       }
+     }
+@@ -578,17 +595,22 @@
+     const std::vector<Device*>& dstDevices = memory2_->getContext().devices();
+     // explicit allow access is needed for P2P access
+     device::Memory* mem1 = memory1_->getDeviceMemory(*srcDevices[0]);
+-    if (!memory1_->isArena() && !mem1->getAllowedPeerAccess() && srcDevices.size() == 1) {
++    if (mem1 == nullptr) return false;
++    if (srcDevices.size() == 1 && srcDevices[0] != queue_device &&
++        !memory1_->isArena() && !mem1->getAllowedPeerAccess()) {
+       void* src = reinterpret_cast<void*>(mem1->originalDeviceAddress());
+       accessAllowed = srcDevices[0]->deviceAllowAccess(src);
+-      mem1->setAllowedPeerAccess(true);
++      if (accessAllowed) mem1->setAllowedPeerAccess(true);
+     }
+ 
+     device::Memory* mem2 = memory2_->getDeviceMemory(*dstDevices[0]);
+-    if (!memory2_->isArena() && !mem2->getAllowedPeerAccess() && dstDevices.size() == 1) {
++    if (mem2 == nullptr) return false;
++    if (dstDevices.size() == 1 && dstDevices[0] != queue_device &&
++        !memory2_->isArena() && !mem2->getAllowedPeerAccess()) {
+       void* dst = reinterpret_cast<void*>(mem2->originalDeviceAddress());
+-      accessAllowed &= dstDevices[0]->deviceAllowAccess(dst);
+-      mem2->setAllowedPeerAccess(true);
++      const bool destinationGranted = dstDevices[0]->deviceAllowAccess(dst);
++      if (destinationGranted) mem2->setAllowedPeerAccess(true);
++      accessAllowed &= destinationGranted;
+     }
+   }
+   return accessAllowed;
+@@ -706,7 +728,7 @@
+     return CL_OUT_OF_RESOURCES;
+   }
+ 
+-  if (!kernel().parameters().captureHIPArgs(kernelParams, kernArgs, kernArgsSize, parameters_)) {
++  if (!kernel().parameters().captureHIPArgs(kernelParams, kernArgs, kernArgsSize, parameters_, device)) {
+     LogError("Cannot capture and set the kernel parameters");
+     return CL_OUT_OF_RESOURCES;
+   }
+@@ -789,9 +811,20 @@
+ bool CopyMemoryP2PCommand::validateMemory() {
+   amd::Device* queue_device = &queue()->device();
+ 
+-  // Rocr backend maps memory from different devices by default and runtime doesn't need to track
+-  // extra memory objects. Also P2P staging buffer always allocated
++  // Only direct copies require remote mappings. For a staged transfer each
++  // endpoint's own queue accesses its local allocation and the shared buffer.
+   if (queue_device->settings().rocr_backend_) {
++    const auto& src = memory1_->getContext().devices();
++    const auto& dst = memory2_->getContext().devices();
++    if (src.empty() || dst.empty()) return false;
++    auto accessible = [queue_device](const Device* owner) {
++      if (owner == queue_device) return true;
++      const auto& readers = owner->P2PAccessDevices();
++      return std::find(readers.begin(), readers.end(), queue_device) != readers.end();
++    };
++    if (!accessible(src.front()) || !accessible(dst.front())) {
++      return queue_device->P2PStage() != nullptr;
++    }
+     return validatePeerMemory();
+   }
+ 
+diff --git a/projects/clr/rocclr/platform/command.hpp b/projects/clr/rocclr/platform/command.hpp
+--- a/projects/clr/rocclr/platform/command.hpp
++++ b/projects/clr/rocclr/platform/command.hpp
+@@ -97,6 +97,10 @@
+   std::atomic<CallBackEntry*> callbacks_;  //!< linked list of callback entries.
+   std::atomic<int32_t> status_;            //!< current execution status.
+   std::atomic_flag notified_;              //!< Command queue was notified
++#ifdef STRATA_PAL792_STREAM_ERRORS
++  friend class HostQueue;
++  uint64_t streamErrorGeneration_ = 0;    //!< Accessed under the stream error lock
++#endif
+ 
+   void* hw_event_;        //!< HW event ID associated with SW event
+   std::atomic<Event*> notify_event_;   //!< Notify event, which should contain HW signal
+@@ -107,6 +111,9 @@
+  protected:
+   static const EventWaitList nullWaitList;
+   const Device* device_;  //!< Device, this event associated with
++#ifdef STRATA_PAL792_STREAM_ERRORS
++  void markQueueNotified() { notified_.test_and_set(); }
++#endif
+ 
+   struct ProfilingInfo {
+     ProfilingInfo(bool enabled = false) : enabled_(enabled), marker_ts_(false) {
+@@ -343,6 +350,9 @@
+   std::vector<void*> data_;
+   const Event* waitingEvent_;  //!< Waiting event associated with the marker
+ 
++#ifdef STRATA_PAL792_STREAM_ERRORS
++  bool orderingWait_ = false;
++#endif
+   bool packetCapturing_ = false;       //!< Flag to enable/disable graph gpu packet capture
+   GraphPacketCaptureContext* graphCapture_ = nullptr;  //!< Capture context, owned by the graph node
+   address kernArgOffset_ = nullptr;  //!< KernelArg buffer to used when graph capturing is enabled
+@@ -480,6 +490,11 @@
+ 
+   //! Return the queue this command is enqueued into.
+   HostQueue* queue() const { return queue_; }
++
++#ifdef STRATA_PAL792_STREAM_ERRORS
++  void setOrderingWait() { orderingWait_ = true; }
++  bool awaitDependency(Event& event) const;
++#endif
+ 
+   //! Enqueue this command into the associated command queue.
+   void enqueue();
+@@ -1095,7 +1110,8 @@
+                               size_t paramSize)
+       : Command(queue, cmdType, eventWaitList),
+         count_(count),
+-        paramArray_(paramArray),
++        paramArray_(static_cast<const uint8_t*>(paramArray),
++                    static_cast<const uint8_t*>(paramArray) + count * paramSize),
+         flags_(flags),
+         paramSize_(paramSize) {
+     // Sanity check
+@@ -1107,14 +1123,14 @@
+   //! Returns the value
+   const uint64_t count() const { return count_; }
+   //! Return the pointer to the paramList
+-  const void* getParamPtr() { return paramArray_; }
++  const void* getParamPtr() const { return paramArray_.data(); }
+   //! Return the size of a single mem op param in bytes
+   const size_t paramSize() const { return paramSize_; }
+ 
+  private:
+   uint32_t count_;          // !< The number of operations in the array.
+   uint32_t flags_;          // !< Reserved for future expansion. Must be 0.
+-  const void* paramArray_;  // !< Pointer to the array of individual operations
++  std::vector<uint8_t> paramArray_;  // Caller-owned descriptors must survive asynchronous enqueue.
+   size_t paramSize_;        // !< size in bytes of the param array passed
+ };
+ 
+diff --git a/projects/clr/rocclr/platform/commandqueue.hpp b/projects/clr/rocclr/platform/commandqueue.hpp
+--- a/projects/clr/rocclr/platform/commandqueue.hpp
++++ b/projects/clr/rocclr/platform/commandqueue.hpp
+@@ -17,6 +17,9 @@
+ #include "thread/thread.hpp"
+ #include "platform/object.hpp"
+ #include "platform/command.hpp"
++#ifdef STRATA_PAL792_STREAM_ERRORS
++#include "platform/streamerrors.hpp"
++#endif
+ /*! \brief Holds commands that will be executed on a specific device.
+  *
+  *  \details A command queue is created on a specific device in
+@@ -195,6 +198,10 @@
+   ConcurrentLinkedQueue<Command*> queue_;  //!< The queue.
+ 
+   Command* lastEnqueueCommand_;  //!< The last submitted command
++#ifdef STRATA_PAL792_STREAM_ERRORS
++  StreamErrors streamErrors_;
++  void finishImpl(bool cpu_wait, cl_int* status);
++#endif
+ 
+   //! Await commands and execute them as they become ready.
+   void loop(device::VirtualDevice* virtualDevice);
+@@ -229,6 +236,10 @@
+ 
+   //! Finish all queued commands
+   void finish(bool cpu_wait = false);
++#ifdef STRATA_PAL792_STREAM_ERRORS
++  cl_int finishWithStatus(bool cpu_wait = false);
++  StreamErrors& streamErrors() { return streamErrors_; }
++#endif
+ 
+   //! Wait until finish of one command
+   void finishCommand(Command* command);
+diff --git a/projects/clr/rocclr/platform/external_memory.hpp b/projects/clr/rocclr/platform/external_memory.hpp
+--- a/projects/clr/rocclr/platform/external_memory.hpp
++++ b/projects/clr/rocclr/platform/external_memory.hpp
+@@ -50,11 +50,14 @@
+ 
+  public:
+   ExternalBuffer(Context& amdContext, size_t size_in_bytes, amd::Os::FileDesc handle,
+-                 ExternalMemory::HandleType handle_type, const void* name = nullptr)
+-      : Buffer(amdContext, 0, size_in_bytes), ExternalMemory(handle, name, handle_type) {
++                 ExternalMemory::HandleType handle_type, const void* name = nullptr, bool ownsHandle = false)
++      : Buffer(amdContext, 0, size_in_bytes), ExternalMemory(handle, name, handle_type), ownsHandle_(ownsHandle) {
+     setInteropObj(this);
+   }
+ 
+-  virtual ~ExternalBuffer() {}
++  ~ExternalBuffer() override { if (ownsHandle_) amd::Os::CloseFileHandle(Handle()); }
++
++ private:
++  bool ownsHandle_;
+ };
+ }  // namespace amd
+diff --git a/projects/clr/rocclr/platform/kernel.cpp b/projects/clr/rocclr/platform/kernel.cpp
+--- a/projects/clr/rocclr/platform/kernel.cpp
++++ b/projects/clr/rocclr/platform/kernel.cpp
+@@ -91,7 +91,7 @@
+ 
+ // =================================================================================================
+ bool KernelParameters::captureHIPArgs(void** kernelParams, address kernArgs, size_t kernArgsSize,
+-                                      address mem) {
++                                      address mem, const Device& device) {
+   amd::Memory** memories = reinterpret_cast<amd::Memory**>(mem + memoryObjOffset());
+   for (size_t idx = 0; idx < signature_.numParameters(); ++idx) {
+     KernelParameterDescriptor& desc = signature_.params()[idx];
+@@ -107,7 +107,8 @@
+       LP64_SWITCH(uint32_value, uint64_value) = *(LP64_SWITCH(uint32_t*, uint64_t*))value;
+       Memory* memArg = nullptr;
+       if (!AMD_DIRECT_DISPATCH) {
+-        memArg = amd::MemObjMap::FindMemObj(*reinterpret_cast<const void* const*>(value));
++        // A registered host buffer can have a distinct GPU address on each Windows adapter.
++        memArg = amd::MemObjMap::FindMemObj(*reinterpret_cast<const void* const*>(value), nullptr, &device);
+         if (memArg != nullptr) {
+           memArg->retain();
+         }
+diff --git a/projects/clr/rocclr/platform/kernel.hpp b/projects/clr/rocclr/platform/kernel.hpp
+--- a/projects/clr/rocclr/platform/kernel.hpp
++++ b/projects/clr/rocclr/platform/kernel.hpp
+@@ -202,7 +202,8 @@
+   address captureOpenCLArgs(device::VirtualDevice& vDev, uint64_t lclMemSize, int32_t* error);
+ 
+   //! Capture the arguments from signature and set.
+-  bool captureHIPArgs(void** kernelParams, address kernArgs, size_t kernArgsSize, address mem);
++  bool captureHIPArgs(void** kernelParams, address kernArgs, size_t kernArgsSize, address mem,
++                      const Device& device);
+ 
+   //! Release the captured state of the parameters.
+   void release(address parameters) const;
+diff --git a/projects/clr/rocclr/platform/memory.cpp b/projects/clr/rocclr/platform/memory.cpp
+--- a/projects/clr/rocclr/platform/memory.cpp
++++ b/projects/clr/rocclr/platform/memory.cpp
+@@ -447,16 +447,7 @@
+   }
+   hostMemRef_.deallocateMemory(context_());
+   if (parent_ == nullptr && (getMemFlags() & CL_MEM_VA_RANGE_AMD)) {
+-    // The mapping may manually be removed prior to objects destruction
+-    if (amd::MemObjMap::FindVirtualMemObj(getSvmPtr())) {
+-      amd::MemObjMap::RemoveVirtualMemObj(getSvmPtr());
+-    }
+-    // If runtime executes graph mempool with VM, then VA can be mapped in space
+-    // for graph validation logic during execution. And the reason it's not unmaped
+-    // in graph itself because the app can have a graph without a free node
+-    if (amd::MemObjMap::FindMemObj(getSvmPtr())) {
+-      amd::MemObjMap::RemoveMemObj(getSvmPtr());
+-    }
++    amd::MemObjMap::RemoveVirtualBufferEntries(*this);
+   }
+ }
+ 
+diff --git a/projects/clr/rocclr/platform/memory.hpp b/projects/clr/rocclr/platform/memory.hpp
+--- a/projects/clr/rocclr/platform/memory.hpp
++++ b/projects/clr/rocclr/platform/memory.hpp
+@@ -723,8 +723,13 @@
+ 
+ class IpcBuffer : public Buffer {
+  public:
+-  IpcBuffer(Context& context, Flags flags, size_t offset, size_t size, const void* handle)
++  IpcBuffer(Context& context, Flags flags, size_t offset, size_t size, const void* handle,
++            bool copy_rocr_handle = false)
+       : Buffer(context, flags, size), handle_(handle) {
++    if (copy_rocr_handle) {
++      std::memcpy(rocr_handle_, handle, sizeof(rocr_handle_));
++      handle_ = rocr_handle_;
++    }
+     setIpcShared(true);
+     setOffset(offset);
+   }
+@@ -734,7 +739,8 @@
+   const void* Handle() const { return handle_; }
+ 
+  private:
+-  const void* handle_;  //!< Ipc handle, associated with this memory object
++  const void* handle_;  //!< IPC handle or the PAL opaque OS handle
++  alignas(uint64_t) unsigned char rocr_handle_[AMD_IPC_MEM_HANDLE_SIZE];
+ };
+ 
+ }  // namespace amd

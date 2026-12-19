@@ -1,0 +1,3800 @@
+diff --git a/projects/clr/hipamd/CMakeLists.txt b/projects/clr/hipamd/CMakeLists.txt
+--- a/projects/clr/hipamd/CMakeLists.txt
++++ b/projects/clr/hipamd/CMakeLists.txt
+@@ -143,7 +143,32 @@
+ 
+ endif()
+ 
+-if(HIP_VERSION_PATCH EQUAL 0 AND HIP_VERSION_UNIXDATE GREATER 0)
++if(STRATA_PAL792_BRIDGE_DIR OR GFX906_USE_RELEASE_PATCH)
++  # The release source tree has a zero patch. Read the stamp shipped with this SDK.
++  set(_sdk_hip_version "${ROCM_PATH}/include/hip/hip_version.h")
++  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_sdk_hip_version}")
++  foreach(component MAJOR MINOR PATCH)
++    file(STRINGS "${_sdk_hip_version}" _stamp REGEX "^#define HIP_VERSION_${component} [0-9]+$")
++    if(NOT _stamp MATCHES " ([0-9]+)$")
++      message(FATAL_ERROR "Invalid HIP_VERSION_${component} in ${_sdk_hip_version}")
++    endif()
++    set(_hip_stamp_${component} "${CMAKE_MATCH_1}")
++  endforeach()
++  if(NOT HIP_VERSION_MAJOR EQUAL _hip_stamp_MAJOR OR NOT HIP_VERSION_MINOR EQUAL _hip_stamp_MINOR)
++    message(FATAL_ERROR "SDK and HIP source major/minor versions differ")
++  endif()
++  if(STRATA_PAL792_BRIDGE_DIR)
++    file(STRINGS "${_sdk_hip_version}" _stamp REGEX "^#define HIP_VERSION_GITHASH ")
++    if(NOT _stamp MATCHES "\"([0-9a-fA-F]+)\"")
++      message(FATAL_ERROR "Invalid HIP_VERSION_GITHASH in ${_sdk_hip_version}")
++    endif()
++    set(HIP_VERSION_GITHASH "${CMAKE_MATCH_1}")
++  elseif(NOT HIP_VERSION_PATCH EQUAL 0 AND NOT HIP_VERSION_PATCH EQUAL _hip_stamp_PATCH)
++    message(FATAL_ERROR "HIP source and SDK patches differ")
++  endif()
++  set(HIP_VERSION_PATCH "${_hip_stamp_PATCH}")
++  message(STATUS "Using SDK HIP version ${HIP_VERSION_MAJOR}.${HIP_VERSION_MINOR}.${HIP_VERSION_PATCH}-${HIP_VERSION_GITHASH}")
++elseif(HIP_VERSION_PATCH EQUAL 0 AND HIP_VERSION_UNIXDATE GREATER 0)
+   set(HIP_VERSION_PATCH ${HIP_VERSION_GITDATE})
+   message(STATUS "Using HIP major, minor versions from VERSION file & patch version from clr commit date: ${HIP_VERSION_MAJOR}.${HIP_VERSION_MINOR}.${HIP_VERSION_PATCH}")
+ else()
+@@ -320,7 +345,7 @@
+ #define __HIP_HAS_GET_PCH ${_pchStatus}\n
+ #endif\n
+ ")
+-file(WRITE "${PROJECT_BINARY_DIR}/include/hip/hip_version.h" ${_versionInfoHeader})
++file(CONFIGURE OUTPUT "${PROJECT_BINARY_DIR}/include/hip/hip_version.h" CONTENT "${_versionInfoHeader}" @ONLY)
+ 
+ # Generate .hipInfo
+ file(WRITE "${PROJECT_BINARY_DIR}/share/hip/.hipInfo" ${_buildInfo})
+diff --git a/projects/clr/hipamd/include/hip/amd_detail/hip_prof_str.h b/projects/clr/hipamd/include/hip/amd_detail/hip_prof_str.h
+--- a/projects/clr/hipamd/include/hip/amd_detail/hip_prof_str.h
++++ b/projects/clr/hipamd/include/hip/amd_detail/hip_prof_str.h
+@@ -20,8 +20,8 @@
+ enum hip_api_id_t {
+   HIP_API_ID_NONE = 0,
+   HIP_API_ID_FIRST = 1,
+-  HIP_API_ID___hipPopCallConfiguration = 1,
+-  HIP_API_ID___hipPushCallConfiguration = 2,
++  HIP_API_ID_RESERVED_1 = 1,
++  HIP_API_ID_RESERVED_2 = 2,
+   HIP_API_ID_hipArray3DCreate = 3,
+   HIP_API_ID_hipArrayCreate = 4,
+   HIP_API_ID_hipArrayDestroy = 5,
+@@ -510,7 +510,9 @@
+   HIP_API_ID_hipDeviceFlushGPUDirectRDMAWrites = 488,
+   HIP_API_ID_hipLibraryGetModule = 489,
+   HIP_API_ID_hipKernelSetAttributeForDevice = 490,
+-  HIP_API_ID_LAST = 490,
++  HIP_API_ID___hipPopCallConfiguration = 491,
++  HIP_API_ID___hipPushCallConfiguration = 492,
++  HIP_API_ID_LAST = 492,
+ 
+ 
+   HIP_API_ID_hipBindTexture = HIP_API_ID_NONE,
+diff --git a/projects/clr/hipamd/packaging/CMakeLists.txt b/projects/clr/hipamd/packaging/CMakeLists.txt
+--- a/projects/clr/hipamd/packaging/CMakeLists.txt
++++ b/projects/clr/hipamd/packaging/CMakeLists.txt
+@@ -43,6 +43,7 @@
+    install(TARGETS amdhip64
+               ${CMAKE_LIB_TYPE}
+               DESTINATION ${CMAKE_INSTALL_LIBDIR}
++              PUBLIC_HEADER DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}
+               COMPONENT ${COMPONENT_NAME})
+    install(TARGETS hiprtc
+               ${CMAKE_LIB_TYPE}
+diff --git a/projects/clr/hipamd/src/CMakeLists.txt b/projects/clr/hipamd/src/CMakeLists.txt
+--- a/projects/clr/hipamd/src/CMakeLists.txt
++++ b/projects/clr/hipamd/src/CMakeLists.txt
+@@ -20,6 +20,13 @@
+ 
+ if(BUILD_SHARED_LIBS)
+   add_library(amdhip64 SHARED)
++  if(TARGET pal792_compute)
++    target_sources(amdhip64 PRIVATE $<TARGET_OBJECTS:pal792_compute>)
++    if(WIN32)
++      include(cmake/WindowsClangBundle.cmake)
++      hip_enable_windows_clang_bundle(amdhip64)
++    endif()
++  endif()
+   if(WIN32)
+     set_target_properties(amdhip64 PROPERTIES RUNTIME_OUTPUT_NAME "amdhip64_${HIP_VERSION_MAJOR}")
+   endif()
+diff --git a/projects/clr/hipamd/src/hip_api_trace.cpp b/projects/clr/hipamd/src/hip_api_trace.cpp
+--- a/projects/clr/hipamd/src/hip_api_trace.cpp
++++ b/projects/clr/hipamd/src/hip_api_trace.cpp
+@@ -992,17 +992,28 @@
+   ptrDispatchTable->hipCtxDisablePeerAccess_fn = hip::hipCtxDisablePeerAccess;
+   ptrDispatchTable->hipCtxEnablePeerAccess_fn = hip::hipCtxEnablePeerAccess;
+   ptrDispatchTable->hipCtxGetApiVersion_fn = hip::hipCtxGetApiVersion;
+-  ptrDispatchTable->hipCtxGetCacheConfig_fn = hip::hipCtxGetCacheConfig;
+   ptrDispatchTable->hipCtxGetCurrent_fn = hip::hipCtxGetCurrent;
+   ptrDispatchTable->hipCtxGetDevice_fn = hip::hipCtxGetDevice;
++  ptrDispatchTable->hipCtxPopCurrent_fn = hip::hipCtxPopCurrent;
++  ptrDispatchTable->hipCtxPushCurrent_fn = hip::hipCtxPushCurrent;
++  ptrDispatchTable->hipCtxSetCurrent_fn = hip::hipCtxSetCurrent;
++#if defined(_WIN32) && defined(WITH_PAL_DEVICE)
++  // The active context selects a HIP device. Use its existing validation,
++  // capture checks and stream synchronization for the matching driver APIs.
++  ptrDispatchTable->hipCtxGetCacheConfig_fn = hip::hipDeviceGetCacheConfig;
++  ptrDispatchTable->hipCtxGetFlags_fn = hip::hipGetDeviceFlags;
++  ptrDispatchTable->hipCtxGetSharedMemConfig_fn = hip::hipDeviceGetSharedMemConfig;
++  ptrDispatchTable->hipCtxSetCacheConfig_fn = hip::hipDeviceSetCacheConfig;
++  ptrDispatchTable->hipCtxSetSharedMemConfig_fn = hip::hipDeviceSetSharedMemConfig;
++  ptrDispatchTable->hipCtxSynchronize_fn = hip::hipDeviceSynchronize;
++#else
++  ptrDispatchTable->hipCtxGetCacheConfig_fn = hip::hipCtxGetCacheConfig;
+   ptrDispatchTable->hipCtxGetFlags_fn = hip::hipCtxGetFlags;
+   ptrDispatchTable->hipCtxGetSharedMemConfig_fn = hip::hipCtxGetSharedMemConfig;
+-  ptrDispatchTable->hipCtxPopCurrent_fn = hip::hipCtxPopCurrent;
+-  ptrDispatchTable->hipCtxPushCurrent_fn = hip::hipCtxPushCurrent;
+   ptrDispatchTable->hipCtxSetCacheConfig_fn = hip::hipCtxSetCacheConfig;
+-  ptrDispatchTable->hipCtxSetCurrent_fn = hip::hipCtxSetCurrent;
+   ptrDispatchTable->hipCtxSetSharedMemConfig_fn = hip::hipCtxSetSharedMemConfig;
+   ptrDispatchTable->hipCtxSynchronize_fn = hip::hipCtxSynchronize;
++#endif
+   ptrDispatchTable->hipDestroyExternalMemory_fn = hip::hipDestroyExternalMemory;
+   ptrDispatchTable->hipDestroyExternalSemaphore_fn = hip::hipDestroyExternalSemaphore;
+   ptrDispatchTable->hipDestroySurfaceObject_fn = hip::hipDestroySurfaceObject;
+diff --git a/projects/clr/hipamd/src/hip_context.cpp b/projects/clr/hipamd/src/hip_context.cpp
+--- a/projects/clr/hipamd/src/hip_context.cpp
++++ b/projects/clr/hipamd/src/hip_context.cpp
+@@ -152,10 +152,28 @@
+   HIP_RETURN(hipSuccess);
+ }
+ 
++#if defined(_WIN32) && defined(WITH_PAL_DEVICE)
++// On Windows each HIP context handle identifies a device's primary context.
++static bool isDeviceContext(hipCtx_t ctx) {
++  return std::find(g_devices.begin(), g_devices.end(),
++                   reinterpret_cast<Device*>(ctx)) != g_devices.end();
++}
++
++static void pushDeviceContext(Device* dev) {
++  tls.ctxt_stack_.push(getCurrentDevice());
++  setCurrentDevice(dev->deviceId());
++}
++
++static void popDeviceContext() {
++  setCurrentDevice(tls.ctxt_stack_.top()->deviceId());
++  tls.ctxt_stack_.pop();
++}
++#endif
++
+ hipError_t hipCtxCreate(hipCtx_t* ctx, unsigned int flags, hipDevice_t device) {
+   HIP_INIT_API(hipCtxCreate, ctx, flags, device);
+ 
+-  if (static_cast<size_t>(device) >= g_devices.size()) {
++  if (ctx == nullptr || static_cast<size_t>(device) >= g_devices.size()) {
+     HIP_RETURN(hipErrorInvalidValue);
+   }
+ 
+@@ -164,7 +182,11 @@
+   // Increment ref count for device primary context
+   g_devices[device]->retain();
+   g_devices[device]->setFlags(flags);
++#if defined(_WIN32) && defined(WITH_PAL_DEVICE)
++  pushDeviceContext(g_devices[device]);
++#else
+   tls.ctxt_stack_.push(g_devices[device]);
++#endif
+ 
+   HIP_RETURN(hipSuccess);
+ }
+@@ -172,6 +194,23 @@
+ hipError_t hipCtxSetCurrent(hipCtx_t ctx) {
+   HIP_INIT_API(hipCtxSetCurrent, ctx);
+ 
++#if defined(_WIN32) && defined(WITH_PAL_DEVICE)
++  if (ctx == nullptr) {
++    if (!tls.ctxt_stack_.empty()) {
++      popDeviceContext();
++    }
++  } else {
++    if (!isDeviceContext(ctx)) {
++      HIP_RETURN(hipErrorInvalidContext);
++    }
++    auto* dev = reinterpret_cast<Device*>(ctx);
++    if (tls.ctxt_stack_.empty()) {
++      pushDeviceContext(dev);
++    } else {
++      setCurrentDevice(dev->deviceId());
++    }
++  }
++#else
+   if (ctx == nullptr) {
+     if (!tls.ctxt_stack_.empty()) {
+       tls.ctxt_stack_.pop();
+@@ -183,6 +222,7 @@
+     }
+     tls.ctxt_stack_.push(hip::getCurrentDevice());
+   }
++#endif
+ 
+   HIP_RETURN(hipSuccess);
+ }
+@@ -190,6 +230,9 @@
+ hipError_t hipCtxGetCurrent(hipCtx_t* ctx) {
+   HIP_INIT_API(hipCtxGetCurrent, ctx);
+ 
++  if (ctx == nullptr) {
++    HIP_RETURN(hipErrorInvalidValue);
++  }
+   *ctx = reinterpret_cast<hipCtx_t>(hip::getCurrentDevice());
+ 
+   HIP_RETURN(hipSuccess);
+@@ -225,9 +268,18 @@
+   }
+ 
+   // Need to remove the ctx of calling thread if its the top one
++#if defined(_WIN32) && defined(WITH_PAL_DEVICE)
++  if (!isDeviceContext(ctx)) {
++    HIP_RETURN(hipErrorInvalidContext);
++  }
++  if (!tls.ctxt_stack_.empty() && getCurrentDevice() == dev) {
++    popDeviceContext();
++  }
++#else
+   if (!tls.ctxt_stack_.empty() && tls.ctxt_stack_.top() == dev) {
+     tls.ctxt_stack_.pop();
+   }
++#endif
+ 
+   // Remove context from global context list
+   for (unsigned int i = 0; i < g_devices.size(); i++) {
+@@ -245,10 +297,17 @@
+ 
+   hip::Device** dev = reinterpret_cast<hip::Device**>(ctx);
+   if (!tls.ctxt_stack_.empty()) {
++#if defined(_WIN32) && defined(WITH_PAL_DEVICE)
++    if (dev != nullptr) {
++      *dev = getCurrentDevice();
++    }
++    popDeviceContext();
++#else
+     if (dev != nullptr) {
+       *dev = tls.ctxt_stack_.top();
+     }
+     tls.ctxt_stack_.pop();
++#endif
+   } else {
+     ClPrint(amd::LOG_DETAIL_DEBUG, amd::LOG_API, "Context Stack empty");
+     HIP_RETURN(hipErrorInvalidContext);
+@@ -265,8 +324,15 @@
+     HIP_RETURN(hipErrorInvalidContext);
+   }
+ 
++#if defined(_WIN32) && defined(WITH_PAL_DEVICE)
++  if (!isDeviceContext(ctx)) {
++    HIP_RETURN(hipErrorInvalidContext);
++  }
++  pushDeviceContext(dev);
++#else
+   hip::tls.device_ = dev;
+   tls.ctxt_stack_.push(hip::getCurrentDevice());
++#endif
+ 
+   HIP_RETURN(hipSuccess);
+ }
+@@ -298,8 +364,19 @@
+ }
+ 
+ hipError_t hipCtxGetApiVersion(hipCtx_t ctx, unsigned int* apiVersion) {
+-  HIP_INIT_API(hipCtxGetApiVersion, apiVersion);
+-  HIP_RETURN(hipErrorNotSupported);
++  HIP_INIT_API(hipCtxGetApiVersion, ctx, apiVersion);
++#if defined(_WIN32) && defined(WITH_PAL_DEVICE)
++  if (apiVersion == nullptr) {
++    HIP_RETURN(hipErrorInvalidValue);
++  }
++  if (ctx != nullptr && !isDeviceContext(ctx)) {
++    HIP_RETURN(hipErrorInvalidContext);
++  }
++  *apiVersion = 4;  // Compatibility value specified in hip_runtime_api.h.
++  HIP_RETURN(hipSuccess);
++#else
++  HIP_RETURN(hipErrorNotSupported);
++#endif
+ }
+ 
+ hipError_t hipCtxGetCacheConfig(hipFuncCache_t* cacheConfig) {
+diff --git a/projects/clr/hipamd/src/hip_device.cpp b/projects/clr/hipamd/src/hip_device.cpp
+--- a/projects/clr/hipamd/src/hip_device.cpp
++++ b/projects/clr/hipamd/src/hip_device.cpp
+@@ -83,6 +83,16 @@
+   return mem_pools_.count(pool) != 0;
+ }
+ 
++#if defined(STRATA_PAL792_WIN32_VMM)
++bool Device::ExportWin32PoolPointer(amd::Memory* memory, size_t offset, hipMemPoolPtrExportData* data) {
++  std::scoped_lock lock(lock_);
++  for (auto* pool : mem_pools_) {
++    if (pool->ExportWin32Pointer(memory, offset, data)) return true;
++  }
++  return false;
++}
++#endif
++
+ // ================================================================================================
+ void Device::AddMemoryPool(MemoryPool* pool) {
+   std::scoped_lock lock(lock_);
+@@ -145,6 +155,12 @@
+   flags_ = hipDeviceScheduleSpin;
+   destroyAllStreams();
+ 
++  {
++    std::scoped_lock lock(lock_);
++    for (int peer : userEnabledPeers_) g_devices[peer]->devices()[0]->disableP2P(devices()[0]);
++    userEnabledPeers_.clear();
++  }
++
+   // Clear hostcall allocations to avoid ~Device() accessing freed Memory objects later.
+   auto* dev = devices()[0];
+   dev->ClearHostcallMemories();
+@@ -165,7 +181,11 @@
+       // Note: not all ROCclr modes support HW status
+       bool ready = stream->device().IsHwEventReady(event);
+       if (!ready) {
++#ifdef STRATA_PAL792_STREAM_ERRORS
++        ready = (command->status() <= CL_COMPLETE);
++#else
+         ready = (command->status() == CL_COMPLETE);
++#endif
+       }
+       submitMarker |= stream->vdev()->isFenceDirty();
+       if (!ready) {
+@@ -201,6 +221,9 @@
+ 
+   if (!eventWaitList.empty() || submitMarker) {
+     auto* marker = new amd::Marker(*blocking_stream, kMarkerDisableFlush, eventWaitList);
++#ifdef STRATA_PAL792_STREAM_ERRORS
++    marker->setOrderingWait();
++#endif
+     marker->enqueue();
+     marker->release();
+   }
+@@ -254,7 +277,20 @@
+ }
+ 
+ // ================================================================================================
+-void Device::SyncAllStreams(bool cpu_wait, bool wait_blocking_streams_only) {
++#ifdef STRATA_PAL792_STREAM_ERRORS
++cl_int Device::PeekBlockingStreamError() {
++  std::shared_lock lock(streamSetLock_);
++  for (auto* stream : streamSet_) {
++    if ((stream->Flags() & hipStreamNonBlocking) == 0) {
++      const cl_int error = stream->streamErrors().read(false);
++      if (error != CL_SUCCESS) return error;
++    }
++  }
++  return CL_SUCCESS;
++}
++#endif
++
++void Device::SyncAllStreams(bool cpu_wait, bool wait_blocking_streams_only, hipError_t* sync_error) {
+   // Make a local copy to avoid stalls for GPU finish with multiple threads
+   std::vector<hip::Stream*> streams;
+   {
+@@ -281,7 +317,12 @@
+     }
+   }
+   for (auto* stream : streams) {
+-    stream->finish(cpu_wait);
++    if (sync_error != nullptr && *sync_error == hipSuccess) {
++      *sync_error = stream->Synchronize(cpu_wait);
++    } else {
++      // An internal wait or a previously reported error leaves this stream's errors pending.
++      stream->finish(cpu_wait);
++    }
+     stream->release();
+   }
+   // Release freed memory for all memory pools on the device
+@@ -388,6 +429,13 @@
+       != userEnabledPeers_.end()) {
+     return hipErrorPeerAccessAlreadyEnabled;
+   }
++  // Reserve before changing backend access so publishing the successful grant cannot allocate.
++  try {
++    userEnabledPeers_.reserve(userEnabledPeers_.size() + 1);
++  } catch (const std::bad_alloc&) { return hipErrorOutOfMemory; }
++  if (!g_devices[peerDeviceId]->devices()[0]->enableP2P(devices()[0], false)) {
++    return hipErrorPeerAccessUnsupported;
++  }
+   userEnabledPeers_.push_back(peerDeviceId);
+   return hipSuccess;
+ }
+@@ -398,6 +446,9 @@
+   auto it = std::find(userEnabledPeers_.begin(), userEnabledPeers_.end(), peerDeviceId);
+   if (it == userEnabledPeers_.end()) {
+     return hipErrorPeerAccessNotEnabled;
++  }
++  if (!g_devices[peerDeviceId]->devices()[0]->disableP2P(devices()[0])) {
++    return hipErrorPeerAccessUnsupported;
+   }
+   userEnabledPeers_.erase(it);
+   return hipSuccess;
+diff --git a/projects/clr/hipamd/src/hip_device_runtime.cpp b/projects/clr/hipamd/src/hip_device_runtime.cpp
+--- a/projects/clr/hipamd/src/hip_device_runtime.cpp
++++ b/projects/clr/hipamd/src/hip_device_runtime.cpp
+@@ -718,8 +718,9 @@
+   HIP_INIT_API(hipDeviceSynchronize);
+   CHECK_SUPPORTED_DURING_CAPTURE();
+   constexpr bool kDoWaitForCpu = false;
+-  hip::getCurrentDevice()->SyncAllStreams(kDoWaitForCpu);
+-  HIP_RETURN_DURATION(hipSuccess);
++  hipError_t status = hipSuccess;
++  hip::getCurrentDevice()->SyncAllStreams(kDoWaitForCpu, false, &status);
++  HIP_RETURN_DURATION(status);
+ }
+ 
+ int ihipGetDevice() {
+diff --git a/projects/clr/hipamd/src/hip_fatbin.cpp b/projects/clr/hipamd/src/hip_fatbin.cpp
+--- a/projects/clr/hipamd/src/hip_fatbin.cpp
++++ b/projects/clr/hipamd/src/hip_fatbin.cpp
+@@ -17,6 +17,9 @@
+ #include "comgrctx.hpp"
+ #include "amd_hsa_elf.hpp"
+ #include "hip_comgr_helper.hpp"
++#ifdef HIP_CCOB_IN_MEMORY
++#include "hip_ccob.hpp"
++#endif
+ 
+ #if ROCM_KPACK_ENABLED
+ #include <rocm_kpack/kpack.h>
+@@ -264,6 +267,7 @@
+   return std::max(image_size, descriptor_size);
+ }
+ 
++#ifndef HIP_CCOB_IN_MEMORY
+ static bool UncompressAndPopulateCodeObject(
+     const void* image, size_t image_size, const std::set<std::string>& unique_isa_names,
+     std::map<std::string, std::pair<const void*, size_t>>& code_obj_map) {
+@@ -401,6 +405,7 @@
+ 
+   return passed;
+ }
++#endif
+ 
+ static bool PopulateCodeObjectMap(
+     const void* image, size_t image_bound, const std::set<std::string>& unique_isa_names,
+@@ -520,6 +525,10 @@
+   }
+ 
+   size_t image_size = image_bound;
++#ifdef HIP_CCOB_IN_MEMORY
++  ccob::Header bundle_header{};
++  std::string bundle_error;
++#endif
+   if (is_elf) {
+     image_size = amd::Elf::getElfSize(image_, image_bound);
+     if (image_size == 0) {
+@@ -532,6 +541,20 @@
+       return hipErrorInvalidImage;
+     }
+   } else if (is_compressed) {
++#ifdef HIP_CCOB_IN_MEMORY
++    if (!ccob::readHeader(image_, image_bound, bundle_header, bundle_error)) {
++      LogPrintfError("Invalid compressed fat binary: %s", bundle_error.c_str());
++      return hipErrorInvalidImage;
++    }
++    if (!decoded_bundle_) {
++      if (!ccob::decompress(image_, bundle_header, decoded_bundle_, bundle_error)) {
++        LogPrintfError("Cannot decompress fat binary: %s", bundle_error.c_str());
++        return hipErrorInvalidImage;
++      }
++      decoded_bundle_input_size_ = bundle_header.size;
++    }
++    image_size = decoded_bundle_input_size_;
++#else
+     constexpr size_t kCompressedHeaderSize =
+         offsetof(symbols::ClangOffloadBundleCompressedHeader, compressedBinarydesc);
+     if (image_bound < kCompressedHeaderSize) {
+@@ -548,6 +571,7 @@
+                      static_cast<unsigned long long>(image_bound));
+       return hipErrorInvalidImage;
+     }
++#endif
+   } else {
+     if (save_image_data) {
+       image_size = GetUncompressedImageSize(image_, image_bound);
+@@ -592,7 +616,17 @@
+   }
+ 
+   std::map<std::string, std::pair<const void*, size_t>> code_obj_map;  //!< code object map
++  auto program_fd = fdesc;
+   if (is_compressed) {
++#ifdef HIP_CCOB_IN_MEMORY
++    if (!IsCodeObjectUncompressed(decoded_bundle_.get(), bundle_header.decoded_size) ||
++        !PopulateCodeObjectMap(decoded_bundle_.get(), bundle_header.decoded_size, unique_isa_names,
++                               code_obj_map)) {
++      return hipErrorInvalidImage;
++    }
++    // A decoded code object is not a slice of the original file mapping.
++    program_fd = amd::Os::FDescInit();
++#else
+     if (!UncompressAndPopulateCodeObject(image_, image_size, unique_isa_names, code_obj_map)) {
+       return hipErrorInvalidImage;
+     }
+@@ -600,12 +634,16 @@
+     // Track these to release later
+     std::for_each(code_obj_map.begin(), code_obj_map.end(),
+                   [&](const auto& info) { code_obj_allocations_.insert(info.second.first); });
++#endif
+   } else {  // uncompressed code object
+     if (!PopulateCodeObjectMap(image_, image_bound, unique_isa_names, code_obj_map)) {
+       return hipErrorInvalidImage;
+     }
+   }
+ 
++  if (code_obj_map.empty()) {
++    return hipErrorNoBinaryForGpu;
++  }
+   LogPrintfInfo("Forcing SPIRV: %s", (HIP_FORCE_SPIRV_CODEOBJECT != 0 ? "true" : "false"));
+   hipError_t hip_status = hipErrorInvalidImage;
+   do {
+@@ -620,13 +658,13 @@
+       // If the size is not 0, that means we found the native isa code object
+       if (native_co != code_obj_map.end() && !HIP_FORCE_SPIRV_CODEOBJECT) {
+         hip_status =
+-            AddDevProgram(device, native_co->second.first, native_co->second.second, fdesc);
++            AddDevProgram(device, native_co->second.first, native_co->second.second, program_fd);
+         if (hip_status != hipSuccess) {
+           break;
+         }
+       } else if (generic_co != code_obj_map.end() && !HIP_FORCE_SPIRV_CODEOBJECT) {
+         hip_status =
+-            AddDevProgram(device, generic_co->second.first, generic_co->second.second, fdesc);
++            AddDevProgram(device, generic_co->second.first, generic_co->second.second, program_fd);
+         if (hip_status != hipSuccess) {
+           break;
+         }
+diff --git a/projects/clr/hipamd/src/hip_fatbin.hpp b/projects/clr/hipamd/src/hip_fatbin.hpp
+--- a/projects/clr/hipamd/src/hip_fatbin.hpp
++++ b/projects/clr/hipamd/src/hip_fatbin.hpp
+@@ -12,6 +12,7 @@
+ #include "hip_internal.hpp"
+ #include "platform/program.hpp"
+ 
++#include <memory>
+ #include <optional>
+ #include <vector>
+ 
+@@ -87,6 +88,8 @@
+   std::vector<amd::Program*> dev_programs_;  //!< Program info per Device
+ 
+   std::recursive_mutex fb_lock_;                          //!< Lock for the fat binary access
++  std::unique_ptr<char[]> decoded_bundle_;                 //!< Retains slices used by device programs
++  size_t decoded_bundle_input_size_ = 0;                  //!< Includes the compressed stream header
+   std::unordered_set<const void*> code_obj_allocations_;  //!< Track allocations for code objects
+ };
+ 
+diff --git a/projects/clr/hipamd/src/hip_gl.cpp b/projects/clr/hipamd/src/hip_gl.cpp
+--- a/projects/clr/hipamd/src/hip_gl.cpp
++++ b/projects/clr/hipamd/src/hip_gl.cpp
+@@ -354,31 +354,10 @@
+     HIP_RETURN(hipErrorInvalidValue);
+   }
+ 
+-  amd::Image* view = image->createView(amdContext, image->getImageFormat(), nullptr, mipLevel, 0);
+-
+-  hipArray* myarray = new hipArray();
+-
+-  myarray->data = as_cl<amd::Memory>(view);
+-
+-  myarray->width = view->getWidth();
+-  myarray->height = view->getHeight();
+-  myarray->depth = view->getDepth();
+-
+-  const cl_mem_object_type image_type =
+-      hip::getCLMemObjectType(myarray->width, myarray->height, myarray->depth, hipArrayDefault);
+-  myarray->type = image_type;
+-  amd::Image::Format f = image->getImageFormat();
+-  myarray->Format = hip::getCL2hipArrayFormat(f.image_channel_data_type);
+-  myarray->desc = hip::getChannelFormatDesc(f.getNumChannels(), myarray->Format);
+-  myarray->NumChannels = hip::getNumChannels(myarray->desc);
+-  myarray->isDrv = 0;
+-  myarray->textureType = 0;
+-  *array = myarray;
+-  {
+-    amd::ScopedLock lock(hip::hipArraySetLock);
+-    hip::hipArraySet.insert(*array);
+-  }
+-  HIP_RETURN(hipSuccess);
++  const auto& imageFormat = image->getImageFormat();
++  const auto format = hip::getCL2hipArrayFormat(imageFormat.image_channel_data_type);
++  const auto desc = hip::getChannelFormatDesc(imageFormat.getNumChannels(), format);
++  HIP_RETURN(ihipCreateArrayView(array, amdContext, *image, mipLevel, format, desc, hipArrayDefault));
+ }
+ 
+ // Helper function to convert from OpenGL Flags to HIP Memory Flags
+@@ -672,6 +651,9 @@
+       amd::ImageGL(amdContext, clType, cl_flags, clImageFormat, static_cast<size_t>(gliTexWidth),
+                    static_cast<size_t>(gliTexHeight), static_cast<size_t>(gliTexDepth), glTarget,
+                    image, miplevel, glInternalFormat, clGLType, numSamples, miplevels, target);
++  if (pImageGL == nullptr) {
++    HIP_RETURN(hipErrorOutOfMemory);
++  }
+   if (!pImageGL->create()) {
+     pImageGL->release();
+     HIP_RETURN(hipErrorUnknown);
+@@ -696,17 +678,19 @@
+   }
+   mem->processGLResource(device::Memory::GLDecompressResource);
+ 
+-  *resource = reinterpret_cast<hipGraphicsResource*>(pImageGL);
+-
+   hip::Device* device = hip::getCurrentDevice();
+   if (device == nullptr) {
++    pImageGL->release();
+     HIP_RETURN(hipErrorNoDevice);
+   }
+-
+-  if (!device->registeredGraphics().add(*resource)) {
++  pImageGL->getUserData().deviceId = device->deviceId();
++  auto registered = reinterpret_cast<hipGraphicsResource*>(pImageGL);
++  if (!device->registeredGraphics().add(registered)) {
++    pImageGL->release();
+     LogError("duplicate resource");
+     HIP_RETURN(hipErrorUnknown);
+   }
++  *resource = registered;
+   HIP_RETURN(hipSuccess);
+ }
+ 
+diff --git a/projects/clr/hipamd/src/hip_graph.cpp b/projects/clr/hipamd/src/hip_graph.cpp
+--- a/projects/clr/hipamd/src/hip_graph.cpp
++++ b/projects/clr/hipamd/src/hip_graph.cpp
+@@ -257,19 +257,20 @@
+     status = ihipMemset_validate(memObj, pMemsetParams->value, pMemsetParams->elementSize,
+                                  pMemsetParams->width * pMemsetParams->elementSize, offset);
+   } else {
+-    if (pMemsetParams->pitch < (pMemsetParams->width * pMemsetParams->elementSize)) {
++    const size_t rowBytes = pMemsetParams->width * pMemsetParams->elementSize;
++    if (pMemsetParams->pitch < rowBytes || rowBytes > SIZE_MAX / pMemsetParams->height ||
++        rowBytes * pMemsetParams->height > SIZE_MAX / depth) {
+       return hipErrorInvalidValue;
+     }
+-    auto sizeBytes =
+-        pMemsetParams->width * pMemsetParams->height * depth * pMemsetParams->elementSize;
++    const size_t sizeBytes = rowBytes * pMemsetParams->height * depth;
+     size_t offset = 0;
+     amd::Memory* memObj = getMemoryObjectForCurrentDevice(pMemsetParams->dst, offset, sizeBytes);
+     if (memObj == nullptr) {
+       return hipErrorInvalidValue;
+     }
+     status = ihipMemset3D_validate(
+-        {pMemsetParams->dst, pMemsetParams->pitch, pMemsetParams->width, pMemsetParams->height},
+-        memObj, offset, pMemsetParams->value, {pMemsetParams->width, pMemsetParams->height, depth},
++        {pMemsetParams->dst, pMemsetParams->pitch, rowBytes, depth > 1 ? arrHeight : pMemsetParams->height},
++        memObj, offset, pMemsetParams->value, {rowBytes, pMemsetParams->height, depth},
+         sizeBytes);
+   }
+   if (status != hipSuccess) {
+@@ -1036,24 +1037,25 @@
+ }
+ 
+ hipError_t capturehipMemset2DAsync(hipStream_t& stream, void*& dst, size_t& pitch, int& value,
+-                                   size_t& width, size_t& height) {
++                                   size_t& width, size_t& height, size_t elementSize) {
+   ClPrint(amd::LOG_DETAIL_DEBUG, amd::LOG_API,
+           "[hipGraph] Current capture node Memset2D on stream : %p", stream);
+   hipMemsetParams memsetParams = {0};
+   if (!hip::isValid(stream)) {
+     return hipErrorContextIsDestroyed;
+   }
++  if (!width || !height) return hipSuccess;
+   memsetParams.dst = dst;
+   memsetParams.value = value;
+   memsetParams.width = width;
+   memsetParams.height = height;
+   memsetParams.pitch = pitch;
+-  memsetParams.elementSize = 1;
++  memsetParams.elementSize = static_cast<unsigned int>(elementSize);
+   hip::Stream* s = reinterpret_cast<hip::Stream*>(stream);
+   hip::GraphNode* pGraphNode;
+   hipError_t status = ihipGraphAddMemsetNode(
+       &pGraphNode, s->GetCaptureGraph(), s->GetLastCapturedNodes().data(),
+-      s->GetLastCapturedNodes().size(), &memsetParams, true, 1, 1, 1, s->DeviceId());
++      s->GetLastCapturedNodes().size(), &memsetParams, true, 1, width, height, s->DeviceId());
+   if (status != hipSuccess) {
+     return status;
+   }
+@@ -3991,7 +3993,8 @@
+ // Each is captured as a single-element BatchMemOp node, matching CUDA behaviour
+ // where cuStreamWaitValue32/64 and cuStreamWriteValue32/64 produce
+ // CU_GRAPH_NODE_TYPE_BATCH_MEM_OP nodes when captured.
+-static hipError_t captureStreamMemOp(hipStream_t stream, hipStreamBatchMemOpParams& op) {
++static hipError_t captureStreamMemOp(hipStream_t stream, hipStreamBatchMemOpParams& op,
++                                     uint64_t mask = 0) {
+   if (!hip::isValid(stream)) {
+     return hipErrorContextIsDestroyed;
+   }
+@@ -4002,7 +4005,7 @@
+   nodeParams.paramArray = &op;
+   nodeParams.flags = 0;
+ 
+-  hip::GraphNode* node = new hip::hipGraphBatchMemOpNode(&nodeParams);
++  hip::GraphNode* node = new hip::hipGraphBatchMemOpNode(&nodeParams, mask);
+   hipError_t status = ihipGraphAddNode(node, s->GetCaptureGraph(),
+                                        s->GetLastCapturedNodes().data(),
+                                        s->GetLastCapturedNodes().size());
+@@ -4014,33 +4017,27 @@
+ }
+ 
+ hipError_t capturehipStreamWaitValue32(hipStream_t& stream, void*& ptr, uint32_t& value,
+-                                       unsigned int& flags, uint32_t& /*mask*/) {
++                                       unsigned int& flags, uint32_t& mask) {
+   ClPrint(amd::LOG_DETAIL_DEBUG, amd::LOG_API,
+           "[hipGraph] Current capture node StreamWaitValue32 on stream : %p", stream);
+-  // mask is not captured: hipStreamBatchMemOpParams has no mask field. CUDA ignores
+-  // mask universally (cuStreamWaitValue32/64 do not support it — mask is AMD-only).
+-  // The non-capture path passes mask to ihipStreamOperation directly.
+   hipStreamBatchMemOpParams op{};
+   op.operation = hipStreamMemOpWaitValue32;
+   op.waitValue.address = reinterpret_cast<hipDeviceptr_t>(ptr);
+   op.waitValue.value = value;
+   op.waitValue.flags = flags;
+-  return captureStreamMemOp(stream, op);
++  return captureStreamMemOp(stream, op, mask);
+ }
+ 
+ hipError_t capturehipStreamWaitValue64(hipStream_t& stream, void*& ptr, uint64_t& value,
+-                                       unsigned int& flags, uint64_t& /*mask*/) {
++                                       unsigned int& flags, uint64_t& mask) {
+   ClPrint(amd::LOG_DETAIL_DEBUG, amd::LOG_API,
+           "[hipGraph] Current capture node StreamWaitValue64 on stream : %p", stream);
+-  // mask is not captured: hipStreamBatchMemOpParams has no mask field. CUDA ignores
+-  // mask universally (cuStreamWaitValue32/64 do not support it — mask is AMD-only).
+-  // The non-capture path passes mask to ihipStreamOperation directly.
+   hipStreamBatchMemOpParams op{};
+   op.operation = hipStreamMemOpWaitValue64;
+   op.waitValue.address = reinterpret_cast<hipDeviceptr_t>(ptr);
+   op.waitValue.value64 = value;
+   op.waitValue.flags = flags;
+-  return captureStreamMemOp(stream, op);
++  return captureStreamMemOp(stream, op, mask);
+ }
+ 
+ hipError_t capturehipStreamWriteValue32(hipStream_t& stream, void*& ptr, uint32_t& value,
+diff --git a/projects/clr/hipamd/src/hip_graph_capture.hpp b/projects/clr/hipamd/src/hip_graph_capture.hpp
+--- a/projects/clr/hipamd/src/hip_graph_capture.hpp
++++ b/projects/clr/hipamd/src/hip_graph_capture.hpp
+@@ -90,7 +90,7 @@
+                                  size_t& sizeBytes);
+ 
+ hipError_t capturehipMemset2DAsync(hipStream_t& stream, void*& dst, size_t& pitch, int& value,
+-                                   size_t& width, size_t& height);
++                                   size_t& width, size_t& height, size_t elementSize);
+ 
+ hipError_t capturehipMemset3DAsync(hipStream_t& stream, hipPitchedPtr& pitchedDevPtr, int& value,
+                                    hipExtent& extent);
+@@ -117,4 +117,4 @@
+ 
+ hipError_t capturehipStreamWriteValue64(hipStream_t& stream, void*& ptr, uint64_t& value,
+                                         unsigned int& flags);
+-}  // namespace hip
+\ No newline at end of file
++}  // namespace hip
+diff --git a/projects/clr/hipamd/src/hip_graph_internal.hpp b/projects/clr/hipamd/src/hip_graph_internal.hpp
+--- a/projects/clr/hipamd/src/hip_graph_internal.hpp
++++ b/projects/clr/hipamd/src/hip_graph_internal.hpp
+@@ -10,6 +10,7 @@
+ #include <queue>
+ #include <stack>
+ #include <iostream>
++#include <optional>
+ #include <unordered_map>
+ #include <unordered_set>
+ #include <shared_mutex>
+@@ -1615,11 +1616,10 @@
+   unsigned int numParams_ = 0;          //!< No. of kernel params as part of signature
+   //! Each attribute has its own slot; independent of each other.
+   hipAccessPolicyWindow accessPolicyWindow_;  //!< hipKernelNodeAttributeAccessPolicyWindow
+-  int cooperative_;                           //!< hipKernelNodeAttributeCooperative
+   int priority_;                              //!< hipLaunchAttributePriority
+   ihipExtKernelEvents kernelEvents_;   //!< Events for Ext launch kernel
+   bool hasHiddenHeap_ = false;         //!< Kernel has hidden heap(device side allocation)
+-  int coopKernel_;                     //!< Launch cooperative kernel
++  int coopKernel_ = 0;                 //!< Dispatch flags, including hipKernelNodeAttributeCooperative
+   int globalWorkSizeX_remainder_;
+   int globalWorkSizeY_remainder_;
+   int globalWorkSizeZ_remainder_;
+@@ -1660,7 +1660,6 @@
+   //! Put every attribute slot back in its "never written" state.
+   void ResetAttrs() {
+     memset(&accessPolicyWindow_, 0, sizeof(accessPolicyWindow_));
+-    cooperative_ = 0;
+     priority_ = hip::Stream::Priority::Normal;
+   }
+ 
+@@ -1727,7 +1726,7 @@
+               kernelParams_.sharedMemBytes, this, kernelParams_.func,
+               accessPolicyWindow_.base_ptr, accessPolicyWindow_.num_bytes,
+               accessPolicyWindow_.hitRatio, accessPolicyWindow_.hitProp,
+-              accessPolicyWindow_.missProp, cooperative_, priority_);
++              accessPolicyWindow_.missProp, IsCooperative(), priority_);
+       label = buffer;
+     } else if (flag == hipGraphDebugDotFlagsKernelNodeAttributes) {
+       sprintf(buffer,
+@@ -1737,7 +1736,7 @@
+               "%u}\n| {priority | %d}\n}",
+               label_, GetID(), demangledName.c_str(), accessPolicyWindow_.base_ptr,
+               accessPolicyWindow_.num_bytes, accessPolicyWindow_.hitRatio,
+-              accessPolicyWindow_.hitProp, accessPolicyWindow_.missProp, cooperative_, priority_);
++              accessPolicyWindow_.hitProp, accessPolicyWindow_.missProp, IsCooperative(), priority_);
+       label = buffer;
+     }
+     else if (flag == hipGraphDebugDotFlagsKernelNodeParams) {
+@@ -1952,7 +1951,6 @@
+         clusterDimsSpecified_ != other->clusterDimsSpecified_ ||
+         launchFlags_ != other->launchFlags_ ||
+         std::memcmp(&accessPolicyWindow_, &other->accessPolicyWindow_, sizeof(accessPolicyWindow_)) != 0 ||
+-        cooperative_ != other->cooperative_ ||
+         priority_ != other->priority_ ||
+         std::memcmp(&kernelEvents_, &other->kernelEvents_, sizeof(kernelEvents_)) != 0) {
+       return false;
+@@ -1987,6 +1985,15 @@
+       }
+     }
+     return true;
++  }
++
++  bool IsCooperative() const { return (coopKernel_ & amd::NDRangeKernelCommand::CooperativeGroups) != 0; }
++
++  void SetCooperative(bool enabled) {
++    if (IsCooperative() == enabled) return;
++    if (enabled) coopKernel_ |= amd::NDRangeKernelCommand::CooperativeGroups;
++    else coopKernel_ &= ~amd::NDRangeKernelCommand::CooperativeGroups;
++    paramsValidated_ = false;  // Recheck occupancy and group support before issuing this node.
+   }
+ 
+   int GetDeclaredPriority() const { return priority_; }
+@@ -2131,7 +2138,8 @@
+       accessPolicyWindow_.missProp = params->accessPolicyWindow.missProp;
+       accessPolicyWindow_.num_bytes = params->accessPolicyWindow.num_bytes;
+     } else if (attr == hipKernelNodeAttributeCooperative) {
+-      cooperative_ = params->cooperative;
++      if (params->cooperative && !prop.cooperativeLaunch) return hipErrorNotSupported;
++      SetCooperative(params->cooperative != 0);
+     } else if (attr == hipLaunchAttributePriority) {
+       // Priority::High is the numerically smallest value and Priority::Low the
+       // largest, so the valid range is [High, Low] and not [Low, High].
+@@ -2180,7 +2188,7 @@
+       params->accessPolicyWindow.missProp = accessPolicyWindow_.missProp;
+       params->accessPolicyWindow.num_bytes = accessPolicyWindow_.num_bytes;
+     } else if (attr == hipKernelNodeAttributeCooperative) {
+-      params->cooperative = cooperative_;
++      params->cooperative = IsCooperative();
+     } else if (attr == hipLaunchAttributePriority) {
+       params->priority = priority_;
+     } else if (attr == hipLaunchAttributeClusterDimension) {
+@@ -2197,7 +2205,7 @@
+     clusterDim_ = srcNode->clusterDim_;
+     clusterDimsSpecified_ = srcNode->clusterDimsSpecified_;
+     accessPolicyWindow_ = srcNode->accessPolicyWindow_;
+-    cooperative_ = srcNode->cooperative_;
++    SetCooperative(srcNode->IsCooperative());
+     priority_ = srcNode->priority_;
+     return hipSuccess;
+   }
+@@ -4104,29 +4112,36 @@
+ 
+ class hipGraphBatchMemOpNode : public GraphNode {
+   hipBatchMemOpNodeParams batchMemOpNodeParam_;
++  // Individual HIP waits have a mask that the public batch descriptor cannot represent.
++  std::optional<uint64_t> singleOpMask_;
+ 
+   void copyParams(const hipBatchMemOpNodeParams* src) {
+-    delete[] batchMemOpNodeParam_.paramArray;
+-    batchMemOpNodeParam_ = *src;
++    auto replacement = *src;
++    replacement.paramArray = nullptr;
+     if (src->paramArray && src->count > 0) {
+       // Deep-copy paramArray — caller's array may be freed before graph replay.
+-      batchMemOpNodeParam_.paramArray = new hipStreamBatchMemOpParams[src->count];
+-      std::memcpy(batchMemOpNodeParam_.paramArray, src->paramArray,
++      replacement.paramArray = new hipStreamBatchMemOpParams[src->count];
++      std::memcpy(replacement.paramArray, src->paramArray,
+                   src->count * sizeof(hipStreamBatchMemOpParams));
+     }
++    delete[] batchMemOpNodeParam_.paramArray;
++    batchMemOpNodeParam_ = replacement;
+   }
+ 
+  protected:
+   // Copy constructor is needed for cloning the node, but it should not be used for any other
+   // purpose. To prevent accidental misuse, the copy-assignment operator is deleted.
+-  hipGraphBatchMemOpNode(const hipGraphBatchMemOpNode& rhs) : GraphNode(rhs) {
++  hipGraphBatchMemOpNode(const hipGraphBatchMemOpNode& rhs)
++      : GraphNode(rhs), singleOpMask_(rhs.singleOpMask_) {
+     batchMemOpNodeParam_.paramArray = nullptr;
+     copyParams(&rhs.batchMemOpNodeParam_);
+   }
+ 
+  public:
+-  hipGraphBatchMemOpNode(const hipBatchMemOpNodeParams* pNodeParams)
+-      : GraphNode(hipGraphNodeTypeBatchMemOp, "solid", "rectangle", "BATCH_MEM_OP_NODE") {
++  hipGraphBatchMemOpNode(const hipBatchMemOpNodeParams* pNodeParams,
++                        std::optional<uint64_t> mask = std::nullopt)
++      : GraphNode(hipGraphNodeTypeBatchMemOp, "solid", "rectangle", "BATCH_MEM_OP_NODE"),
++        singleOpMask_(mask) {
+     batchMemOpNodeParam_.paramArray = nullptr;
+     copyParams(pNodeParams);
+   }
+@@ -4142,6 +4157,22 @@
+   hipError_t CreateCommand(hip::Stream* stream) override {
+     hipError_t status = GraphNode::CreateCommand(stream);
+     if (status != hipSuccess) {
++      return status;
++    }
++    if (singleOpMask_) {
++      const auto& op = batchMemOpNodeParam_.paramArray[0];
++      const bool wait = op.operation == hipStreamMemOpWaitValue32 || op.operation == hipStreamMemOpWaitValue64;
++      const bool wide = op.operation == hipStreamMemOpWaitValue64 || op.operation == hipStreamMemOpWriteValue64;
++      const auto address = wait ? op.waitValue.address : op.writeValue.address;
++      const auto flags = wait ? op.waitValue.flags : op.writeValue.flags;
++      const auto value = wait ? (wide ? op.waitValue.value64 : op.waitValue.value)
++                              : (wide ? op.writeValue.value64 : op.writeValue.value);
++      amd::Command* command = nullptr;
++      status = ihipStreamOperation(reinterpret_cast<hipStream_t>(stream),
++                                   wait ? ROCCLR_COMMAND_STREAM_WAIT_VALUE : ROCCLR_COMMAND_STREAM_WRITE_VALUE,
++                                   reinterpret_cast<void*>(address), value, *singleOpMask_, flags,
++                                   wide ? sizeof(uint64_t) : sizeof(uint32_t), &command);
++      if (status == hipSuccess) commands_.emplace_back(command);
+       return status;
+     }
+     amd::Command::EventWaitList waitList;
+@@ -4159,6 +4190,7 @@
+ 
+   hipError_t SetParams(const hipBatchMemOpNodeParams* pNodeParams) {
+     copyParams(pNodeParams);
++    singleOpMask_.reset();
+     return hipSuccess;
+   }
+ 
+@@ -4166,7 +4198,7 @@
+     const hipGraphBatchMemOpNode* other = static_cast<const hipGraphBatchMemOpNode*>(node);
+     const hipBatchMemOpNodeParams& l = batchMemOpNodeParam_;
+     const hipBatchMemOpNodeParams& r = other->batchMemOpNodeParam_;
+-    return l.ctx == r.ctx && l.count == r.count && l.flags == r.flags &&
++    return singleOpMask_ == other->singleOpMask_ && l.ctx == r.ctx && l.count == r.count && l.flags == r.flags &&
+            l.paramArray != nullptr && r.paramArray != nullptr &&
+            std::memcmp(l.paramArray, r.paramArray,
+                        l.count * sizeof(hipStreamBatchMemOpParams)) == 0;
+@@ -4174,7 +4206,9 @@
+ 
+   hipError_t SetParams(GraphNode* node) override {
+     const hipGraphBatchMemOpNode* other = static_cast<hipGraphBatchMemOpNode const*>(node);
+-    return SetParams(&other->batchMemOpNodeParam_);
++    copyParams(&other->batchMemOpNodeParam_);
++    singleOpMask_ = other->singleOpMask_;
++    return hipSuccess;
+   }
+ };
+ 
+diff --git a/projects/clr/hipamd/src/hip_hmm.cpp b/projects/clr/hipamd/src/hip_hmm.cpp
+--- a/projects/clr/hipamd/src/hip_hmm.cpp
++++ b/projects/clr/hipamd/src/hip_hmm.cpp
+@@ -12,6 +12,9 @@
+ #include "platform/command.hpp"
+ #include "platform/memory.hpp"
+ #include "os/os.hpp"
++#ifdef _WIN32
++#include <windows.h>
++#endif
+ 
+ namespace hip {
+ 
+@@ -85,6 +88,43 @@
+     }
+   }
+   return true;
++}
++
++static hipError_t validateManagedLocation(hipMemLocation location, hipError_t invalidDevice) {
++  switch (location.type) {
++    case hipMemLocationTypeDevice:
++      return static_cast<size_t>(location.id) < g_devices.size() ? hipSuccess : invalidDevice;
++    case hipMemLocationTypeHost:
++    case hipMemLocationTypeHostNumaCurrent:
++      return hipSuccess;  // The ID is ignored for these two locations.
++    case hipMemLocationTypeHostNuma:
++      if (location.id < 0) return hipErrorInvalidValue;
++#ifdef _WIN32
++      {
++        ULONGLONG available{};
++        if (location.id > USHRT_MAX ||
++            !GetNumaAvailableMemoryNodeEx(static_cast<USHORT>(location.id), &available)) {
++          return hipErrorInvalidValue;
++        }
++      }
++#endif
++      return hipSuccess;
++    default:
++      return hipErrorInvalidValue;
++  }
++}
++
++static hipError_t validatePrefetchLocations(const hipMemLocation* locations, const size_t* indices,
++                                            size_t numLocations, size_t count) {
++  if (!locations || !indices || !numLocations || numLocations > count || indices[0] != 0) {
++    return hipErrorInvalidValue;
++  }
++  for (size_t i = 0; i < numLocations; ++i) {
++    if (indices[i] >= count || (i && indices[i] <= indices[i - 1])) return hipErrorInvalidValue;
++    const auto status = validateManagedLocation(locations[i], hipErrorInvalidValue);
++    if (status != hipSuccess) return status;
++  }
++  return hipSuccess;
+ }
+ 
+ // ================================================================================================
+@@ -245,26 +285,9 @@
+                                                unsigned long long flags, hipStream_t stream) {
+   // Validate prefetch-specific parameters before enqueuing discard to ensure
+   // all-or-nothing semantics (matching CUDA behavior).
+-  if ((prefetch_locs == nullptr) || (prefetch_loc_idxs == nullptr)) {
+-    return hipErrorInvalidValue;
+-  }
+-
+-  if ((num_prefetch_locs == 0) || (num_prefetch_locs > count)) {
+-    return hipErrorInvalidValue;
+-  }
+-
+-  if (prefetch_loc_idxs[0] != 0) {
+-    return hipErrorInvalidValue;
+-  }
+-
+-  for (size_t idx = 0; idx < num_prefetch_locs; idx++) {
+-    if (prefetch_loc_idxs[idx] >= count) {
+-      return hipErrorInvalidValue;
+-    }
+-    if (idx > 0 && prefetch_loc_idxs[idx] <= prefetch_loc_idxs[idx - 1]) {
+-      return hipErrorInvalidValue;
+-    }
+-  }
++  const auto status = validatePrefetchLocations(prefetch_locs, prefetch_loc_idxs,
++                                               num_prefetch_locs, count);
++  if (status != hipSuccess) return status;
+ 
+   hipError_t err = ihipMemDiscardBatchAsync(dev_ptrs, sizes, count, flags, stream);
+   if (err != hipSuccess) {
+@@ -494,19 +517,31 @@
+   return hipSuccess;
+ }
+ // ================================================================================================
++// A lazily registered __managed__ variable can still be absent from the memory map.
++static hipError_t resolvePrefetchAllocation(const void* ptr, amd::Memory*& object, size_t& offset) {
++  if (object == nullptr) {
++    hip::Var* var = PlatformState::Instance().StatCO().FindDeferredManagedVar(ptr);
++    if (var != nullptr) {
++      const hipError_t status = var->AllocateManagedVarPtr();
++      if (status != hipSuccess) return status;
++      object = getMemoryObject(hip::getCurrentDevice(), ptr, offset);
++    }
++  }
++  return hipSuccess;
++}
++
+ hipError_t ihipMemPrefetchAsync(const void* dev_ptr, size_t count, hipMemLocation location,
+                                 hipStream_t stream) {
+   if ((dev_ptr == nullptr) || (count == 0)) {
+     return hipErrorInvalidValue;
+   }
++  const auto status = validateManagedLocation(location, hipErrorInvalidDevice);
++  if (status != hipSuccess) return status;
+ 
+   getStreamPerThread(stream);
+ 
+   size_t offset = 0;
+   amd::Memory* memObj = getMemoryObject(hip::getCurrentDevice(), dev_ptr, offset);
+-  if ((memObj != nullptr) && (count > (memObj->getSize() - offset))) {
+-    return hipErrorInvalidValue;
+-  }
+   // Compute the type of prefetch
+   const bool isHost = (location.type == hipMemLocationTypeHost);
+   const bool isHostNuma = (location.type == hipMemLocationTypeHostNuma);
+@@ -529,15 +564,6 @@
+   }
+ 
+   amd::Device* dev = nullptr;
+-  if (cpuAccess == false) {
+-    if (static_cast<size_t>(targetDevice) >= g_devices.size()) {
+-      return hipErrorInvalidDevice;
+-    }
+-    dev = g_devices[targetDevice]->devices()[0];
+-    if (memObj == nullptr && !dev->info().hmmSupported_) {
+-      return hipErrorNotSupported;
+-    }
+-  }
+   hip::Stream* hip_stream = nullptr;
+   // Pick the specified stream or Null one from the provided target device
+   if (cpuAccess == true) {
+@@ -555,9 +581,26 @@
+     return hipErrorInvalidValue;
+   }
+ 
++  // The mapped-host backend can honor hints on managed allocations, but its
++  // queue cannot prefetch an ordinary device allocation or a pageable CPU pointer.
++  const auto& queueDevice = hip_stream->device();
++  const auto& target = dev != nullptr ? *dev : queueDevice;
++  const auto managedOnly = [](const amd::Device& device) {
++    return !device.info().hmmSupported_ && device.supportsManagedPrefetch();
++  };
++  if (managedOnly(queueDevice) || managedOnly(target)) {
++    const auto resolved = resolvePrefetchAllocation(dev_ptr, memObj, offset);
++    if (resolved != hipSuccess) return resolved;
++    if (memObj == nullptr) return hipErrorNotSupported;
++    if (!IsManagedMemory(memObj->getMemFlags())) return hipErrorInvalidValue;
++  }
++  if (memObj != nullptr && count > memObj->getSize() - offset) return hipErrorInvalidValue;
++  if (memObj == nullptr && dev != nullptr && !dev->info().hmmSupported_) return hipErrorNotSupported;
++
+   amd::Command::EventWaitList waitList;
+   amd::SvmPrefetchAsyncCommand* command = new amd::SvmPrefetchAsyncCommand(
+       *hip_stream, waitList, dev_ptr, count, dev, cpuAccess, targetDevice);
++  if (command == nullptr) return hipErrorOutOfMemory;
+   command->enqueue();
+   command->release();
+   return hipSuccess;
+@@ -567,12 +610,7 @@
+                                      hipMemLocation* prefetch_locs, size_t* prefetch_loc_idxs,
+                                      size_t num_prefetch_locs, unsigned long long flags,
+                                      hipStream_t stream) {
+-  if ((dev_ptrs == nullptr) || (sizes == nullptr) || (prefetch_locs == nullptr) ||
+-      (prefetch_loc_idxs == nullptr)) {
+-    return hipErrorInvalidValue;
+-  }
+-
+-  if ((count == 0) || (num_prefetch_locs == 0) || (num_prefetch_locs > count)) {
++  if ((dev_ptrs == nullptr) || (sizes == nullptr)) {
+     return hipErrorInvalidValue;
+   }
+ 
+@@ -580,20 +618,13 @@
+     return hipErrorInvalidValue;
+   }
+ 
+-  if (prefetch_loc_idxs[0] != 0) {
+-    return hipErrorInvalidValue;
+-  }
+-
+-  for (size_t idx = 0; idx < num_prefetch_locs; idx++) {
+-    if (prefetch_loc_idxs[idx] >= count) {
+-      return hipErrorInvalidValue;
+-    }
+-    if (idx > 0 && prefetch_loc_idxs[idx] <= prefetch_loc_idxs[idx - 1]) {
+-      return hipErrorInvalidValue;
+-    }
+-  }
+-
+-  if (!AllDevicesSupportHmm()) {
++  const auto status = validatePrefetchLocations(prefetch_locs, prefetch_loc_idxs,
++                                               num_prefetch_locs, count);
++  if (status != hipSuccess) return status;
++
++  if (!std::all_of(g_devices.begin(), g_devices.end(), [](auto* device) {
++        return device->devices()[0]->supportsManagedPrefetch();
++      })) {
+     return hipErrorInvalidValue;
+   }
+ 
+@@ -631,16 +662,8 @@
+       amd::Memory* mem_obj = mem_objs[op_idx];
+       size_t offset = offsets[op_idx];
+ 
+-      if (mem_obj == nullptr) {
+-        hip::Var* deferred_var = PlatformState::Instance().StatCO().FindDeferredManagedVar(dev_ptr);
+-        if (deferred_var != nullptr) {
+-          hipError_t status = deferred_var->AllocateManagedVarPtr();
+-          if (status != hipSuccess) {
+-            return status;
+-          }
+-          mem_obj = getMemoryObject(hip::getCurrentDevice(), dev_ptr, offset);
+-        }
+-      }
++      const auto resolved = resolvePrefetchAllocation(dev_ptr, mem_obj, offset);
++      if (resolved != hipSuccess) return resolved;
+ 
+       if (mem_obj != nullptr) {
+         if (size > (mem_obj->getSize() - offset)) {
+@@ -660,9 +683,6 @@
+ 
+       amd::Device* dev = nullptr;
+       if (location.type == hipMemLocationTypeDevice) {
+-        if (location.id < 0 || static_cast<size_t>(location.id) >= g_devices.size()) {
+-          return hipErrorInvalidValue;
+-        }
+         dev = g_devices[location.id]->devices()[0];
+       }
+ 
+@@ -740,6 +760,14 @@
+   amd::Device* dev = (use_cpu || isAdviseReadMostly) ? g_devices[0]->devices()[0]
+                                                      : g_devices[targetDevice]->devices()[0];
+ 
++  // The mapped-host backend records host preferences as CpuDeviceId. Check the
++  // requested NUMA node before that conversion can discard an invalid id.
++  if (advice == hipMemAdviseSetPreferredLocation && location.type == hipMemLocationTypeHostNuma &&
++      !dev->info().hmmSupported_ && dev->supportsManagedPrefetch()) {
++    const auto status = validateManagedLocation(location, hipErrorInvalidValue);
++    if (status != hipSuccess) return status;
++  }
++
+   // Set the allocation attributes in AMD HMM
+   if (!dev->SetSvmAttributes(dev_ptr, count, static_cast<amd::MemoryAdvice>(advice), use_cpu,
+                              targetDevice)) {
+diff --git a/projects/clr/hipamd/src/hip_internal.hpp b/projects/clr/hipamd/src/hip_internal.hpp
+--- a/projects/clr/hipamd/src/hip_internal.hpp
++++ b/projects/clr/hipamd/src/hip_internal.hpp
+@@ -393,6 +393,8 @@
+     Priority GetPriority() const { return priority_; }
+     /// Returns the CU mask for the current stream
+     const std::vector<uint32_t>& GetCUMask() const { return cuMask_; }
++    /// Wait for this stream and report its first pending command or graph error.
++    hipError_t Synchronize(bool cpu_wait = false);
+     /// Fetch the stream Id
+     uint64_t GetStreamId() const { return stream_id_; }
+ 
+@@ -628,7 +630,11 @@
+     /// Returns true if stream belongs to this device
+     bool StreamExists(const Stream* stream);
+     /// Synchronize all streams (optionally only blocking ones)
+-    void SyncAllStreams(bool cpu_wait = true, bool wait_blocking_streams_only = false);
++    void SyncAllStreams(bool cpu_wait = true, bool wait_blocking_streams_only = false,
++                        hipError_t* sync_error = nullptr);
++#ifdef STRATA_PAL792_STREAM_ERRORS
++    cl_int PeekBlockingStreamError();
++#endif
+     /// Returns and clears an async error from blocking streams on this device
+     hipError_t GetAndClearBlockingStreamsAsyncError();
+     /// Returns true if any stream on this device is in capture mode
+@@ -673,6 +679,9 @@
+     void RemoveStreamFromPools(Stream* stream);
+     void AddSafeStream(Stream* event_stream, Stream* wait_stream);
+     bool IsMemoryPoolValid(MemoryPool* pool);
++#ifdef _WIN32
++    bool ExportWin32PoolPointer(amd::Memory*, size_t, hipMemPoolPtrExportData*);
++#endif
+ 
+     // --- Graphics resource tracking ---
+ 
+@@ -788,6 +797,9 @@
+   extern bool isValid(hipEvent_t event);
+   extern amd::Monitor hipArraySetLock;
+   extern std::unordered_set<hipArray*> hipArraySet;
++  hipError_t ihipCreateArrayView(hipArray_t* result, amd::Context& context, amd::Image& image,
++                                 unsigned int level, hipArray_Format format,
++                                 const hipChannelFormatDesc& desc, unsigned int flags);
+ 
+   extern std::vector<hip::Device*> g_devices;
+   extern hipError_t ihipDeviceGetCount(int* count);
+@@ -831,7 +843,7 @@
+   extern hipError_t ihipDeviceGet(hipDevice_t* device, int deviceId);
+   extern hipError_t ihipStreamOperation(hipStream_t stream, cl_command_type cmdType, void* ptr,
+                                         uint64_t value, uint64_t mask, unsigned int flags,
+-                                        size_t sizeBytes);
++                                        size_t sizeBytes, amd::Command** capturedCommand = nullptr);
+   hipError_t ihipMemcpy(void* dst, const void* src, size_t sizeBytes, hipMemcpyKind kind,
+                         hip::Stream& stream, bool isHostAsync = false, bool isGPUAsync = true);
+   hipError_t ihipMemcpy3D(const hipMemcpy3DParms* p, hipStream_t stream = nullptr,
+diff --git a/projects/clr/hipamd/src/hip_library.cpp b/projects/clr/hipamd/src/hip_library.cpp
+--- a/projects/clr/hipamd/src/hip_library.cpp
++++ b/projects/clr/hipamd/src/hip_library.cpp
+@@ -532,7 +532,13 @@
+       HIP_RETURN(hipErrorInvalidValue);
+       break;
+     case HIP_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES:
+-      if ((value < 0) || (value > (wrkGrpInfo->availableLDSSize_ - wrkGrpInfo->localMemSize_))) {
++      if (value < 0 || wrkGrpInfo->localMemSize_ > wrkGrpInfo->availableLDSSize_ ||
++          static_cast<size_t>(value) > wrkGrpInfo->availableLDSSize_ - wrkGrpInfo->localMemSize_) {
++        LogPrintfError("Dynamic shared memory rejected: device=%d kernel=%s requested=%d "
++                       "static=%llu available=%zu",
++                       dev, d_kernel->name().c_str(), value,
++                       static_cast<unsigned long long>(wrkGrpInfo->localMemSize_),
++                       wrkGrpInfo->availableLDSSize_);
+         HIP_RETURN(hipErrorInvalidValue);
+       }
+       wrkGrpInfo->kernelMaxDynamicSharedSizeBytes_ = value;
+@@ -604,8 +610,13 @@
+ 
+   switch (attr) {
+     case hipFuncAttributeMaxDynamicSharedMemorySize: {
+-      const size_t maximum = work_group_info->availableLDSSize_ - work_group_info->localMemSize_;
+-      if (value < 0 || static_cast<size_t>(value) > maximum) {
++      if (value < 0 || work_group_info->localMemSize_ > work_group_info->availableLDSSize_ ||
++          static_cast<size_t>(value) > work_group_info->availableLDSSize_ - work_group_info->localMemSize_) {
++        LogPrintfError("Dynamic shared memory rejected: device=%d kernel=%s requested=%d "
++                       "static=%llu available=%zu",
++                       device, amd_kernel->name().c_str(), value,
++                       static_cast<unsigned long long>(work_group_info->localMemSize_),
++                       work_group_info->availableLDSSize_);
+         HIP_RETURN(hipErrorInvalidValue);
+       }
+       work_group_info->kernelMaxDynamicSharedSizeBytes_ = value;
+diff --git a/projects/clr/hipamd/src/hip_memory.cpp b/projects/clr/hipamd/src/hip_memory.cpp
+--- a/projects/clr/hipamd/src/hip_memory.cpp
++++ b/projects/clr/hipamd/src/hip_memory.cpp
+@@ -17,6 +17,10 @@
+ #include "platform/command.hpp"
+ #include "platform/memory.hpp"
+ #include "platform/external_memory.hpp"
++#ifdef STRATA_PAL792_WIN32_VMM
++#include "Win32Vmm.hpp"
++#include <hip/hip_gfx906_sparse.h>
++#endif
+ namespace hip {
+ 
+ // Guards global hipArray set
+@@ -204,17 +208,46 @@
+   }
+ 
+   amd::Context& amdContext = *hip::getCurrentDevice()->asContext();
++  bool deferTextureBacking = false;
+ #ifdef _WIN32
++  auto handle = memHandleDesc->handle.win32.handle;
++  auto name = memHandleDesc->handle.win32.name;
++  bool ownsHandle = false;
++#ifdef STRATA_PAL792_WIN32_VMM
++  const auto type = memHandleDesc->type;
++  if (type == hipExternalMemoryHandleTypeOpaqueFd || (handle != nullptr) == (name != nullptr) ||
++      (name && (type == hipExternalMemoryHandleTypeOpaqueWin32Kmt || type == hipExternalMemoryHandleTypeD3D11ResourceKmt))) {
++    HIP_RETURN(hipErrorInvalidValue);
++  }
++  if (name) {
++    handle = Pal792Clr::Official::OpenNamedExternalHandle(*amdContext.devices()[0], name);
++    if (!handle) { HIP_RETURN(hipErrorInvalidHandle); }
++    ownsHandle = true;
++    name = nullptr;
++  }
++  if (type == hipExternalMemoryHandleTypeD3D12Resource) {
++    const auto rc = Pal792Clr::Official::PrepareWin32ExternalResource(
++        *amdContext.devices()[0], handle, ownsHandle, deferTextureBacking);
++    if (rc != CL_SUCCESS) {
++      if (ownsHandle) amd::Os::CloseFileHandle(handle);
++      if (rc == CL_MEM_OBJECT_ALLOCATION_FAILURE) { HIP_RETURN(hipErrorOutOfMemory); }
++      if (rc == CL_DEVICE_NOT_AVAILABLE) { HIP_RETURN(hipErrorInvalidDevice); }
++      HIP_RETURN(hipErrorInvalidResourceHandle);
++    }
++  }
++#endif
+   auto ext_buffer = new (amdContext)
+-      amd::ExternalBuffer(amdContext, memHandleDesc->size, memHandleDesc->handle.win32.handle,
+-                          static_cast<amd::ExternalMemory::HandleType>(memHandleDesc->type),
+-                          memHandleDesc->handle.win32.name);
++      amd::ExternalBuffer(amdContext, memHandleDesc->size, handle,
++                          static_cast<amd::ExternalMemory::HandleType>(memHandleDesc->type), name, ownsHandle);
++  if (!ext_buffer && ownsHandle) { amd::Os::CloseFileHandle(handle); }
+ #else
+   auto ext_buffer = new (amdContext)
+       amd::ExternalBuffer(amdContext, memHandleDesc->size, memHandleDesc->handle.fd,
+                           static_cast<amd::ExternalMemory::HandleType>(memHandleDesc->type));
+ #endif
+-  if (!ext_buffer->create()) {
++  if (!ext_buffer) { HIP_RETURN(hipErrorOutOfMemory); }
++  // A D3D12 image has its own resource and subresource layout. Do not open it as a raw PAL buffer here.
++  if (!ext_buffer->create(nullptr, false, deferTextureBacking)) {
+     ext_buffer->release();
+     HIP_RETURN(hipErrorOutOfMemory);
+   }
+@@ -282,6 +315,27 @@
+     HIP_RETURN(hipErrorInvalidValue);
+   }
+ 
++#ifdef STRATA_PAL792_WIN32_VMM
++  const auto type = semHandleDesc->type;
++  if (semHandleDesc->flags || (type != hipExternalSemaphoreHandleTypeOpaqueWin32 &&
++      type != hipExternalSemaphoreHandleTypeOpaqueWin32Kmt && type != hipExternalSemaphoreHandleTypeD3D12Fence &&
++      type != hipExternalSemaphoreHandleTypeD3D11Fence && type != hipExternalSemaphoreHandleTypeTimelineSemaphoreWin32)) {
++    HIP_RETURN(hipErrorInvalidValue);
++  }
++  auto handle = semHandleDesc->handle.win32.handle;
++  const auto name = semHandleDesc->handle.win32.name;
++  if ((handle != nullptr) == (name != nullptr) || (name && type == hipExternalSemaphoreHandleTypeOpaqueWin32Kmt)) {
++    HIP_RETURN(hipErrorInvalidValue);
++  }
++  auto* device = hip::getCurrentDevice()->devices()[0];
++  if (name) {
++    handle = Pal792Clr::Official::OpenNamedExternalHandle(*device, name);
++    if (!handle) { HIP_RETURN(hipErrorInvalidHandle); }
++  }
++  const auto imported = device->importExtSemaphore(extSem_out, handle, static_cast<amd::ExternalSemaphoreHandleType>(type));
++  if (name) { amd::Os::CloseFileHandle(handle); }
++  HIP_RETURN(imported ? hipSuccess : hipErrorNotSupported);
++#else
+   if ((semHandleDesc->type < hipExternalSemaphoreHandleTypeOpaqueFd) ||
+       (semHandleDesc->type > hipExternalSemaphoreHandleTypeD3D12Fence)) {
+     HIP_RETURN(hipErrorInvalidValue);
+@@ -306,6 +360,7 @@
+     HIP_RETURN(hipSuccess);
+   }
+   HIP_RETURN(hipErrorNotSupported);
++#endif
+ }
+ 
+ 
+@@ -718,6 +773,24 @@
+ }
+ 
+ // ================================================================================================
++static hipError_t finishMemcpyCommand(amd::Command* command) {
++  command->queue()->finishCommand(command);
++#ifdef STRATA_PAL792_CHECK_SYNC_TRANSFER
++  const cl_int status = command->status();
++  if (status < CL_COMPLETE) {
++    LogPrintfError("Synchronous memcpy failed with command status %d", status);
++    switch (status) {
++      case CL_INVALID_OPERATION: return hipErrorNotSupported;
++      case CL_INVALID_VALUE: return hipErrorInvalidValue;
++      case CL_OUT_OF_HOST_MEMORY:
++      case CL_MEM_OBJECT_ALLOCATION_FAILURE: return hipErrorOutOfMemory;
++      default: return hipErrorUnknown;
++    }
++  }
++#endif
++  return hipSuccess;
++}
++
+ hipError_t ihipMemcpy(void* dst, const void* src, size_t sizeBytes, hipMemcpyKind kind,
+                       hip::Stream& stream, bool isHostAsync, bool isGPUAsync) {
+   if (sizeBytes == 0) {
+@@ -796,9 +869,10 @@
+                                dOffset, sOffset, isHostAsync));
+   }
+ 
++  hipError_t status = hipSuccess;
+   command->enqueue();
+   if (!isHostAsync) {
+-    command->queue()->finishCommand(command);
++    status = finishMemcpyCommand(command);
+   } else if (!isGPUAsync) {
+     assert(dstDeviceMemory != nullptr || srcDeviceMemory != nullptr && "Must have device memory to have GPU async");
+     amd::Memory* syncMemory = (dstDeviceMemory != nullptr) ? dstDeviceMemory : srcDeviceMemory;
+@@ -823,7 +897,7 @@
+     }
+   }
+   command->release();
+-  return hipSuccess;
++  return status;
+ }
+ 
+ // ================================================================================================
+@@ -1124,7 +1198,7 @@
+                             const size_t imageHeight, const size_t imageDepth,
+                             const size_t imageArraySize, const size_t imageRowPitch,
+                             const size_t imageSlicePitch, const uint32_t numMipLevels,
+-                            const size_t offset, amd::Memory* buffer, hipError_t& status) {
++                            const size_t offset, amd::Memory* buffer, hipError_t& status, cl_mem_flags imageFlags = CL_MEM_READ_WRITE) {
+   status = hipSuccess;
+   const amd::Image::Format imageFormat({channelOrder, channelType});
+   if (!imageFormat.isValid()) {
+@@ -1155,7 +1229,10 @@
+   }
+ 
+   if (numMipLevels > 0) {
+-    size_t max_dim = std::max(std::max(imageWidth, imageHeight), imageDepth);
++    // Array layers keep their count at every level. Only spatial dimensions shrink.
++    size_t max_dim = imageType == CL_MEM_OBJECT_IMAGE3D
++                         ? std::max(std::max(imageWidth, imageHeight), imageDepth)
++                         : std::max(imageWidth, imageHeight);
+     size_t mip_levels = 0;
+     for (mip_levels = 0; max_dim > 0; max_dim >>= 1, mip_levels++);
+     // empty for loop
+@@ -1180,6 +1257,23 @@
+       case CL_MEM_OBJECT_IMAGE1D:
+       case CL_MEM_OBJECT_IMAGE2D:
+       case CL_MEM_OBJECT_IMAGE3D:
++#ifdef STRATA_PAL792_WIN32_VMM
++        switch (Pal792Clr::Official::CheckWin32ExternalImage(*devices[0], *buffer, imageType,
++                    channelOrder, channelType, imageWidth, imageHeight, imageDepth, numMipLevels, offset)) {
++          case CL_SUCCESS: break;
++          case CL_INVALID_OPERATION: status = hipErrorNotSupported; return nullptr;
++          case CL_INVALID_VALUE: status = hipErrorInvalidValue; return nullptr;
++          case CL_MEM_OBJECT_ALLOCATION_FAILURE: status = hipErrorOutOfMemory; return nullptr;
++          case CL_DEVICE_NOT_AVAILABLE: status = hipErrorInvalidDevice; return nullptr;
++          default: status = hipErrorInvalidResourceHandle; return nullptr;
++        }
++        if (!Pal792Clr::Official::UsesPalWin32Vmm(*devices[0]) && !buffer->getDeviceMemory(*devices[0])) {
++#else
++        if (!buffer->getDeviceMemory(*devices[0])) {
++#endif
++          status = hipErrorInvalidResourceHandle;
++          return nullptr;
++        }
+         image = new (buffer->getContext())
+             amd::Image(*buffer->asBuffer(), imageType, CL_MEM_READ_WRITE, imageFormat, imageWidth,
+                        (imageHeight == 0) ? 1 : imageHeight, (imageDepth == 0) ? 1 : imageDepth,
+@@ -1187,6 +1281,8 @@
+         break;
+       default:
+         LogPrintfError("Cannot create image of imageType: 0x%x for external buffer", imageType);
++        status = hipErrorNotSupported;
++        return nullptr;
+     }
+   } else if (buffer != nullptr) {
+     switch (imageType) {
+@@ -1200,6 +1296,8 @@
+         break;
+       default:
+         LogPrintfError("Cannot create image of imageType: 0x%x", imageType);
++        status = hipErrorInvalidValue;
++        return nullptr;
+     }
+   } else {
+     switch (imageType) {
+@@ -1207,7 +1305,7 @@
+       case CL_MEM_OBJECT_IMAGE2D:
+       case CL_MEM_OBJECT_IMAGE3D:
+         image = new (context)
+-            amd::Image(context, imageType, CL_MEM_READ_WRITE, imageFormat, imageWidth,
++            amd::Image(context, imageType, imageFlags, imageFormat, imageWidth,
+                        (imageHeight == 0) ? 1 : imageHeight, (imageDepth == 0) ? 1 : imageDepth,
+                        imageWidth * imageFormat.getElementSize(),               /* row pitch */
+                        imageWidth * imageHeight * imageFormat.getElementSize(), /* slice pitch */
+@@ -1228,9 +1326,15 @@
+         break;
+       default:
+         LogPrintfError("Cannot create image of imageType: 0x%x", imageType);
+-    }
+-  }
+-
++        status = hipErrorInvalidValue;
++        return nullptr;
++    }
++  }
++
++  if (image == nullptr) {
++    status = hipErrorOutOfMemory;
++    return nullptr;
++  }
+   if (!image->create(nullptr)) {
+     LogPrintfError("Cannot create image: 0x%x", image);
+     status = hipErrorOutOfMemory;
+@@ -1255,6 +1359,18 @@
+   }
+   unsigned int flags = hipArrayDefault | hipArrayLayered | hipArraySurfaceLoadStore |
+                        hipArrayTextureGather;  // hipArrayCubemap isn't supported
++  cl_mem_flags imageFlags = CL_MEM_READ_WRITE;
++#ifdef STRATA_PAL792_WIN32_VMM
++  if (pAllocateArray->Flags & hipArraySparse) {
++    if (!Pal792Clr::Official::UsesPalWin32Vmm(*hip::getCurrentDevice()->devices()[0]) ||
++        pAllocateArray->Flags != hipArraySparse || numMipmapLevels || pAllocateArray->Depth ||
++        pAllocateArray->NumChannels != 1 || pAllocateArray->Format != HIP_AD_FORMAT_UNSIGNED_INT32 ||
++        !pAllocateArray->Width || pAllocateArray->Width % Pal792Clr::Official::SparseR32TileExtent ||
++        pAllocateArray->Height != Pal792Clr::Official::SparseR32TileExtent) return hipErrorNotSupported;
++    flags |= hipArraySparse;
++    imageFlags |= Pal792Clr::Official::Win32SparseImage;
++  }
++#endif
+   if (pAllocateArray->Flags & (~flags)) {
+     return hipErrorInvalidValue;
+   }
+@@ -1277,7 +1393,7 @@
+                                       0,                           /* row pitch */
+                                       0,                           /* slice pitch */
+                                       numMipmapLevels, 0, nullptr, /* buffer */
+-                                      status);
++                                      status, imageFlags);
+ 
+   if (image == nullptr) {
+     return status;
+@@ -2414,7 +2530,7 @@
+   }
+   command->enqueue();
+   if (!isAsync) {
+-    command->queue()->finishCommand(command);
++    status = finishMemcpyCommand(command);
+   } else if (stream != nullptr) {
+     auto* newQueue = command->queue();
+     if (newQueue != stream) {
+@@ -3000,7 +3116,11 @@
+ 
+     batch_cmd->enqueue();
+     if (!is_async) {
+-      batch_cmd->queue()->finishCommand(batch_cmd);
++      const hipError_t status = finishMemcpyCommand(batch_cmd);
++      if (status != hipSuccess) {
++        batch_cmd->release();
++        return status;
++      }
+     } else if (queue_stream != &stream) {
+       batch_cmd->retain();
+       marker_wait_list.push_back(batch_cmd);
+@@ -3389,9 +3509,11 @@
+     return hipErrorInvalidValue;
+   }
+ 
+-  if (pNodeParams->height <= 0) {
+-    return hipErrorInvalidValue;
+-  }
++  if (!pNodeParams->height || pNodeParams->width > SIZE_MAX / pNodeParams->elementSize) {
++    return hipErrorInvalidValue;
++  }
++  const size_t rowBytes = pNodeParams->width * pNodeParams->elementSize;
++  if (pNodeParams->height > 1 && pNodeParams->pitch < rowBytes) return hipErrorInvalidValue;
+ 
+   size_t discardOffset = 0;
+   amd::Memory* memObj = getMemoryObject(hip::getCurrentDevice(), pNodeParams->dst, discardOffset);
+@@ -3401,9 +3523,11 @@
+       return hipErrorUnknown;
+     }
+ 
+-    if ((pNodeParams->pitch * pNodeParams->height) > memObj->getSize()) {
++    if (discardOffset > memObj->getSize() || rowBytes > memObj->getSize() - discardOffset)
+       return hipErrorInvalidValue;
+-    }
++    const size_t afterRow = memObj->getSize() - discardOffset - rowBytes;
++    if (pNodeParams->height > 1 && pNodeParams->height - 1 > afterRow / pNodeParams->pitch)
++      return hipErrorInvalidValue;
+   }
+ 
+   return hipSuccess;
+@@ -3580,10 +3704,22 @@
+   if (memory == nullptr) {
+     return hipErrorInvalidValue;
+   }
+-  // Return error if sizeBytes passed to memcpy is more than the actual size allocated
+-  if (sizeBytes > (memory->getSize() - offset)) {
+-    return hipErrorInvalidValue;
+-  }
++  if (extent.width == 0 || extent.height == 0 || extent.depth == 0) return hipSuccess;
++  const size_t pitch = pitchedDevPtr.pitch;
++  if (offset > memory->getSize() || extent.width > memory->getSize() - offset ||
++      pitch < extent.width) {
++    return hipErrorInvalidValue;
++  }
++  size_t remaining = memory->getSize() - offset - extent.width;
++  if (extent.depth > 1) {
++    if (pitchedDevPtr.ysize < extent.height || pitchedDevPtr.ysize > SIZE_MAX / pitch) {
++      return hipErrorInvalidValue;
++    }
++    const size_t slice_pitch = pitchedDevPtr.ysize * pitch;
++    if (extent.depth - 1 > remaining / slice_pitch) return hipErrorInvalidValue;
++    remaining -= (extent.depth - 1) * slice_pitch;
++  }
++  if (extent.height - 1 > remaining / pitch) return hipErrorInvalidValue;
+   if (pitchedDevPtr.pitch == memory->getUserData().pitch_) {
+     if (extent.height > memory->getUserData().height_) {
+       return hipErrorInvalidValue;
+@@ -3597,7 +3733,8 @@
+                                amd::Memory* memory, size_t offset, int value, hipExtent extent,
+                                hip::Stream* stream, size_t elementSize = 1) {
+   auto sizeBytes = extent.width * extent.height * extent.depth;
+-  if (pitchedDevPtr.pitch == extent.width) {
++  if (pitchedDevPtr.pitch == extent.width &&
++      (extent.depth == 1 || extent.height == pitchedDevPtr.ysize)) {
+     return ihipMemsetCommand(command, memory, value, elementSize, static_cast<size_t>(sizeBytes),
+                              stream, offset);
+   }
+@@ -3626,12 +3763,12 @@
+ 
+ hipError_t ihipMemset3D(hipPitchedPtr pitchedDevPtr, int value, hipExtent extent,
+                         hipStream_t stream, bool isAsync = false, size_t elementSize = 1) {
+-  auto sizeBytes = extent.width * extent.height * extent.depth;
+-
+-  if (sizeBytes == 0) {
+-    // sizeBytes is zero hence returning early as nothing to be set
+-    return hipSuccess;
+-  }
++  if (extent.width == 0 || extent.height == 0 || extent.depth == 0) return hipSuccess;
++  if (extent.width > SIZE_MAX / extent.height ||
++      extent.width * extent.height > SIZE_MAX / extent.depth) {
++    return hipErrorInvalidValue;
++  }
++  const size_t sizeBytes = extent.width * extent.height * extent.depth;
+   size_t offset = 0;
+   amd::Memory* memory = getMemoryObject(hip::getCurrentDevice(), pitchedDevPtr.ptr, offset, sizeBytes);
+   if (memory == nullptr) {
+@@ -3670,7 +3807,11 @@
+ hipError_t hipMemset2D_common(void* dst, size_t pitch, int value, size_t width, size_t height,
+                               hipStream_t stream = nullptr, size_t elementSize = 1) {
+   CHECK_STREAM_CAPTURING();
+-  return ihipMemset3D({dst, pitch, width, height}, value, {width, height, 1}, stream, false,
++  if (!width || !height) return hipSuccess;
++  if (width > SIZE_MAX / elementSize || reinterpret_cast<uintptr_t>(dst) % elementSize ||
++      pitch % elementSize) return hipErrorInvalidValue;
++  const size_t rowBytes = width * elementSize;
++  return ihipMemset3D({dst, pitch, rowBytes, height}, value, {rowBytes, height, 1}, stream, false,
+                       elementSize);
+ }
+ 
+@@ -3688,8 +3829,12 @@
+ hipError_t hipMemset2DAsync_common(void* dst, size_t pitch, int value, size_t width, size_t height,
+                                    hipStream_t stream, size_t elementSize = 1) {
+   CHECK_STREAM_DETACHED(stream);
+-  STREAM_CAPTURE(hipMemset2DAsync, stream, dst, pitch, value, width, height);
+-  return ihipMemset3D({dst, pitch, width, height}, value, {width, height, 1}, stream, true,
++  if (width && height && (width > SIZE_MAX / elementSize ||
++      reinterpret_cast<uintptr_t>(dst) % elementSize || pitch % elementSize)) return hipErrorInvalidValue;
++  STREAM_CAPTURE(hipMemset2DAsync, stream, dst, pitch, value, width, height, elementSize);
++  if (!width || !height) return hipSuccess;
++  const size_t rowBytes = width * elementSize;
++  return ihipMemset3D({dst, pitch, rowBytes, height}, value, {rowBytes, height, 1}, stream, true,
+                       elementSize);
+ }
+ 
+@@ -3861,7 +4006,9 @@
+   }
+ 
+   amd::Device* peer_device = g_devices[ihandle->owners_device_id]->asContext()->devices()[0];
+-  device->enableP2P(peer_device);
++  if (device != peer_device && !device->enableP2P(peer_device)) {
++    HIP_RETURN(hipErrorInvalidDevicePointer);
++  }
+ 
+   amd_mem_obj = amd::MemObjMap::FindIpcHandleMemObj(*ihandle);
+   if (amd_mem_obj == nullptr) {
+@@ -4770,6 +4917,39 @@
+   return hipSuccess;
+ }
+ 
++hipError_t ihipCreateArrayView(hipArray_t* result, amd::Context& context, amd::Image& image,
++                               unsigned int level, hipArray_Format format,
++                               const hipChannelFormatDesc& desc, unsigned int flags) {
++  auto array = std::unique_ptr<hipArray>(new (std::nothrow) hipArray{});
++  if (!array) {
++    return hipErrorOutOfMemory;
++  }
++  amd::Image* view = image.createView(context, image.getImageFormat(), nullptr, level, 0);
++  if (view == nullptr) {
++    return hipErrorInvalidValue;
++  }
++  // Array destruction synchronizes streams on the owning device.
++  view->getUserData().deviceId = image.getUserData().deviceId;
++  array->data = as_cl<amd::Memory>(view);
++  array->width = view->getWidth();
++  array->height = view->getHeight();
++  array->depth = view->getDepth();
++  array->type = hip::getCLMemObjectType(array->width, array->height, array->depth, flags);
++  array->Format = format;
++  array->desc = desc;
++  array->NumChannels = hip::getNumChannels(desc);
++  array->flags = flags;
++  try {
++    amd::ScopedLock lock(hipArraySetLock);
++    hipArraySet.insert(array.get());
++    *result = array.release();
++  } catch (const std::bad_alloc&) {
++    view->release();
++    return hipErrorOutOfMemory;
++  }
++  return hipSuccess;
++}
++
+ hipError_t ihipMipmappedArrayGetLevel(hipArray_t* level_array_pptr,
+                                       hipMipmappedArray_t mipmapped_array_ptr,
+                                       unsigned int mip_level) {
+@@ -4794,38 +4974,9 @@
+     return hipErrorInvalidValue;
+   }
+ 
+-  // Create new hip Array parameter and create an image view with new mip level.
+-  (*level_array_pptr) = new hipArray();
+-  (*level_array_pptr)->data = as_cl<amd::Memory>(
+-      image->createView(image->getContext(), image->getImageFormat(), NULL, mip_level, 0));
+-
+-  // Copy the new width, height & depth details of the flag to hipArray.
+-  cl_mem cl_mip_mem_obj = reinterpret_cast<cl_mem>((*level_array_pptr)->data);
+-  if (is_valid(cl_mem_obj) == false) {
+-    return hipErrorInvalidValue;
+-  }
+-
+-  // Fill the hip_array info from newly created amd::Image's view
+-  amd::Image* mipmap_image = as_amd(cl_mip_mem_obj)->asImage();
+-  (*level_array_pptr)->width = mipmap_image->getWidth();
+-  (*level_array_pptr)->height = mipmap_image->getHeight();
+-  (*level_array_pptr)->depth = mipmap_image->getDepth();
+-
+-  const cl_mem_object_type image_type =
+-      hip::getCLMemObjectType((*level_array_pptr)->width, (*level_array_pptr)->height,
+-                              (*level_array_pptr)->depth, mipmapped_array_ptr->flags);
+-  (*level_array_pptr)->type = image_type;
+-  (*level_array_pptr)->Format = mipmapped_array_ptr->format;
+-  (*level_array_pptr)->desc = mipmapped_array_ptr->desc;
+-  (*level_array_pptr)->NumChannels = hip::getNumChannels((*level_array_pptr)->desc);
+-  (*level_array_pptr)->isDrv = 0;
+-  (*level_array_pptr)->textureType = 0;
+-  (*level_array_pptr)->flags = mipmapped_array_ptr->flags;
+-
+-  amd::ScopedLock lock(hipArraySetLock);
+-  hip::hipArraySet.insert(*level_array_pptr);
+-
+-  return hipSuccess;
++  return ihipCreateArrayView(level_array_pptr, image->getContext(), *image, mip_level,
++                             mipmapped_array_ptr->format, mipmapped_array_ptr->desc,
++                             mipmapped_array_ptr->flags);
+ }
+ 
+ hipError_t ihipMipmappedArrayGetMemoryRequirements(hipArrayMemoryRequirements* memoryRequirements,
+@@ -4929,7 +5080,10 @@
+   CHECK_STREAM_CAPTURE_SUPPORTED();
+ 
+   auto buf = reinterpret_cast<amd::ExternalBuffer*>(extMem);
+-  const device::Memory* devMem = buf->getDeviceMemory(*hip::getCurrentDevice()->devices()[0]);
++  if (mipmapDesc->numLevels == 0 || mipmapDesc->extent.width == 0 ||
++      !hip::CheckArrayFormat(mipmapDesc->formatDesc) || mipmapDesc->offset >= buf->getSize()) {
++    HIP_RETURN(hipErrorInvalidValue);
++  }
+ 
+   HIP_ARRAY3D_DESCRIPTOR allocateArray = {mipmapDesc->extent.width,
+                                           mipmapDesc->extent.height,
+@@ -4937,10 +5091,6 @@
+                                           hip::getArrayFormat(mipmapDesc->formatDesc),
+                                           hip::getNumChannels(mipmapDesc->formatDesc),
+                                           mipmapDesc->flags};
+-  if (!hip::CheckArrayFormat(mipmapDesc->formatDesc)) {
+-    HIP_RETURN(hipErrorInvalidValue);
+-  }
+-
+   HIP_RETURN(ihipMipmapArrayCreate(mipmap, &allocateArray, mipmapDesc->numLevels,
+                                    (size_t)mipmapDesc->offset, buf));
+ }
+diff --git a/projects/clr/hipamd/src/hip_mempool.cpp b/projects/clr/hipamd/src/hip_mempool.cpp
+--- a/projects/clr/hipamd/src/hip_mempool.cpp
++++ b/projects/clr/hipamd/src/hip_mempool.cpp
+@@ -5,6 +5,9 @@
+  */
+ 
+ #include "hip_mempool_impl.hpp"
++#if defined(STRATA_PAL792_WIN32_VMM)
++#include "Win32Pool.hpp"
++#endif
+ 
+ namespace hip {
+ /**
+@@ -49,7 +52,11 @@
+   if (!hip::tls.capture_streams_.empty() || !g_captureStreams.empty()) {
+     HIP_RETURN(hipErrorStreamCaptureUnsupported);
+   }
+-  auto poolDevice = reinterpret_cast<hip::MemoryPool*>(mem_pool)->Device();
++  auto pool = reinterpret_cast<hip::MemoryPool*>(mem_pool);
++  if (!IsMemPoolValid(pool) || pool->Imported()) {
++    HIP_RETURN(hipErrorInvalidValue);
++  }
++  auto poolDevice = pool->Device();
+   if (poolDevice->deviceId() != device) {
+     HIP_RETURN(hipErrorInvalidDevice);
+   }
+@@ -247,25 +254,47 @@
+   if (count > g_devices.size()) {
+     HIP_RETURN(hipErrorInvalidDevice);
+   }
+-  auto hip_mem_pool = reinterpret_cast<hip::MemoryPool*>(mem_pool);
+-  for (int i = 0; i < count; ++i) {
+-    if (desc_list[i].location.type == hipMemLocationTypeDevice) {
+-      if (desc_list[i].location.id >= g_devices.size()) {
+-        HIP_RETURN(hipErrorInvalidDevice);
+-      }
+-      if (desc_list[i].flags == hipMemAccessFlagsProtNone) {
+-        HIP_RETURN(hipErrorInvalidDevice);
+-      }
+-      if (desc_list[i].flags > hipMemAccessFlagsProtReadWrite) {
++  auto* pool = reinterpret_cast<hip::MemoryPool*>(mem_pool);
++  if (!IsMemPoolValid(pool)) {
++    HIP_RETURN(hipErrorInvalidValue);
++  }
++  auto* owner = pool->Device();
++#if defined(STRATA_PAL792_WIN32_VMM)
++  const bool pal = Pal792Clr::Official::UsesPalWin32Vmm(*owner->devices()[0]);
++  const bool win32 = pool->HasWin32Pool();
++#else
++  constexpr bool pal = false, win32 = false;
++#endif
++  // Validate the whole request before changing any peer's pool policy.
++  for (size_t i = 0; i < count; ++i) {
++    const auto& entry = desc_list[i];
++    if (entry.location.type != hipMemLocationTypeDevice ||
++        static_cast<size_t>(entry.location.id) >= g_devices.size()) {
++      HIP_RETURN(hipErrorInvalidDevice);
++    }
++    if (entry.flags != hipMemAccessFlagsProtNone && entry.flags != hipMemAccessFlagsProtReadWrite &&
++        (entry.flags != hipMemAccessFlagsProtRead || pal || win32)) {
++      HIP_RETURN(hipErrorInvalidValue);
++    }
++    auto* peer = g_devices[entry.location.id];
++    if (peer == owner) {
++      if (entry.flags != hipMemAccessFlagsProtReadWrite) {
+         HIP_RETURN(hipErrorInvalidValue);
+       }
+-      auto device = g_devices[desc_list[i].location.id];
+-      hip_mem_pool->SetAccess(device, desc_list[i].flags);
+-    } else {
+-      HIP_RETURN(hipErrorInvalidValue);
+-    }
+-  }
+-  HIP_RETURN(hipSuccess);
++      continue;
++    }
++    if (entry.flags == hipMemAccessFlagsProtNone) continue;
++    // A Win32 pool's D3D12 DEFAULT heap can only be opened on its own adapter.
++    if (win32 && pal) {
++      HIP_RETURN(hipErrorNotSupported);
++    }
++    int canAccess = 0;
++    if (hipDeviceCanAccessPeer(&canAccess, peer->deviceId(), owner->deviceId()) != hipSuccess ||
++        !canAccess) {
++      HIP_RETURN(hipErrorNotSupported);
++    }
++  }
++  HIP_RETURN(pool->SetAccess(desc_list, count));
+ }
+ 
+ // ================================================================================================
+@@ -276,8 +305,11 @@
+     HIP_RETURN(hipErrorInvalidValue);
+   }
+   auto hip_mem_pool = reinterpret_cast<hip::MemoryPool*>(mem_pool);
++  if (!IsMemPoolValid(hip_mem_pool)) {
++    HIP_RETURN(hipErrorInvalidValue);
++  }
+   if (location->type == hipMemLocationTypeDevice) {
+-    if (location->id >= g_devices.size()) {
++    if (static_cast<size_t>(location->id) >= g_devices.size()) {
+       HIP_RETURN(hipErrorInvalidValue);
+     }
+     auto device = g_devices[location->id];
+@@ -312,6 +344,22 @@
+     HIP_RETURN(hipErrorStreamCaptureUnsupported);
+   }
+   auto device = g_devices[pool_props->location.id];
++#if defined(STRATA_PAL792_WIN32_VMM)
++  if (pool_props->handleTypes != hipMemHandleTypeNone) {
++    if (pool_props->handleTypes != hipMemHandleTypeWin32 ||
++        pool_props->allocType != hipMemAllocationTypePinned) {
++      HIP_RETURN(hipErrorNotSupported);
++    }
++    auto win_pool = Pal792Clr::Official::Win32Pool::Create(*device->devices()[0], pool_props->win32SecurityAttributes);
++    if (!win_pool) {
++      HIP_RETURN(hipErrorInvalidValue);
++    }
++    auto* pool = new hip::MemoryPool(device, pool_props);
++    pool->SetWin32Pool(std::move(win_pool), false);
++    *mem_pool = reinterpret_cast<hipMemPool_t>(pool);
++    HIP_RETURN(hipSuccess);
++  }
++#endif
+   auto pool = new hip::MemoryPool(device, pool_props);
+   *mem_pool = reinterpret_cast<hipMemPool_t>(pool);
+   HIP_RETURN(hipSuccess);
+@@ -358,6 +406,10 @@
+                                   hipStream_t stream) {
+   HIP_INIT_API(hipMallocFromPoolAsync, dev_ptr, size, mem_pool, stream);
+   if ((dev_ptr == nullptr) || (mem_pool == nullptr)) {
++    HIP_RETURN(hipErrorInvalidValue);
++  }
++  auto mpool = reinterpret_cast<hip::MemoryPool*>(mem_pool);
++  if (!IsMemPoolValid(mpool) || mpool->Imported()) {
+     HIP_RETURN(hipErrorInvalidValue);
+   }
+   getStreamPerThread(stream);
+@@ -368,7 +420,6 @@
+   }
+   STREAM_CAPTURE(hipMallocAsync, stream, mem_pool, size, dev_ptr);
+ 
+-  auto mpool = reinterpret_cast<hip::MemoryPool*>(mem_pool);
+   auto hip_stream = (stream == nullptr || stream == hipStreamLegacy)
+                         ? hip::getCurrentDevice()->NullStream()
+                         : reinterpret_cast<hip::Stream*>(stream);
+@@ -389,6 +440,9 @@
+   }
+ 
+   auto mpool = reinterpret_cast<hip::MemoryPool*>(mem_pool);
++  if (!IsMemPoolValid(mpool) || mpool->Imported()) {
++    HIP_RETURN(hipErrorInvalidValue);
++  }
+   if ((handle_type != mpool->Properties().handleTypes) || (handle_type == hipMemHandleTypeNone)) {
+     HIP_RETURN(hipErrorInvalidValue);
+   }
+@@ -414,6 +468,27 @@
+     HIP_RETURN(hipErrorInvalidValue);
+   }
+ 
++#if defined(STRATA_PAL792_WIN32_VMM)
++  if (handle_type != hipMemHandleTypeWin32) {
++    HIP_RETURN(hipErrorNotSupported);
++  }
++  auto win_pool = Pal792Clr::Official::Win32Pool::Open(shared_handle);
++  if (!win_pool) {
++    HIP_RETURN(hipErrorInvalidValue);
++  }
++  for (auto* device : g_devices) {
++    if (!win_pool->matches(*device->devices()[0])) continue;
++    hipMemPoolProps props{};
++    props.allocType = hipMemAllocationTypePinned;
++    props.handleTypes = handle_type;
++    props.location = {hipMemLocationTypeDevice, device->deviceId()};
++    auto* pool = new hip::MemoryPool(device, &props);
++    pool->SetWin32Pool(std::move(win_pool), true);
++    *mem_pool = reinterpret_cast<hipMemPool_t>(pool);
++    HIP_RETURN(hipSuccess);
++  }
++  HIP_RETURN(hipErrorInvalidDevice);
++#else
+   auto device = hip::getCurrentDevice();
+   auto pool = new hip::MemoryPool(device, nullptr, true);
+   // Note: The interface casts the integer value of file handle under Linux into void*,
+@@ -430,6 +505,7 @@
+   *mem_pool = reinterpret_cast<hipMemPool_t>(pool);
+ 
+   HIP_RETURN(hipSuccess);
++#endif
+ }
+ 
+ // ================================================================================================
+@@ -441,6 +517,17 @@
+ 
+   size_t offset = 0;
+   auto memory = getMemoryObject(hip::getCurrentDevice(), ptr, offset);
++#if defined(STRATA_PAL792_WIN32_VMM)
++  if (!memory) {
++    HIP_RETURN(hipErrorInvalidValue);
++  }
++  const auto id = memory->getUserData().deviceId;
++  if (id < 0 || static_cast<size_t>(id) >= g_devices.size() ||
++      !g_devices[id]->ExportWin32PoolPointer(memory, offset, export_data)) {
++    HIP_RETURN(hipErrorInvalidValue);
++  }
++  HIP_RETURN(hipSuccess);
++#else
+   if (memory != nullptr) {
+     auto id = memory->getUserData().deviceId;
+     // Note: export_data must point to 64 bytes of shared memory
+@@ -454,6 +541,7 @@
+     HIP_RETURN(hipErrorOutOfMemory);
+   }
+   HIP_RETURN(hipSuccess);
++#endif
+ }
+ 
+ // ================================================================================================
+@@ -464,6 +552,12 @@
+     HIP_RETURN(hipErrorInvalidValue);
+   }
+   auto mpool = reinterpret_cast<hip::MemoryPool*>(mem_pool);
++  if (!IsMemPoolValid(mpool)) {
++    HIP_RETURN(hipErrorInvalidValue);
++  }
++#if defined(STRATA_PAL792_WIN32_VMM)
++  HIP_RETURN(mpool->ImportWin32Pointer(export_data, ptr) ? hipSuccess : hipErrorInvalidValue);
++#else
+   auto shared = reinterpret_cast<hip::SharedMemPointer*>(export_data);
+   if (!mpool->Device()->devices()[0]->IpcAttach(&shared->handle_[0], shared->size_, shared->offset_,
+                                                 0, ptr)) {
+@@ -474,6 +568,7 @@
+   mpool->AddBusyMemory(memory);
+   mpool->retain();
+   HIP_RETURN(hipSuccess);
++#endif
+ }
+ 
+ // ================================================================================================
+@@ -502,7 +597,7 @@
+ 
+   auto mem_pool = reinterpret_cast<hip::MemoryPool*>(pool);
+ 
+-  if (!IsMemPoolValid(mem_pool)) {
++  if (!IsMemPoolValid(mem_pool) || mem_pool->Imported()) {
+     HIP_RETURN(hipErrorInvalidValue);
+   }
+ 
+diff --git a/projects/clr/hipamd/src/hip_mempool_impl.cpp b/projects/clr/hipamd/src/hip_mempool_impl.cpp
+--- a/projects/clr/hipamd/src/hip_mempool_impl.cpp
++++ b/projects/clr/hipamd/src/hip_mempool_impl.cpp
+@@ -7,6 +7,9 @@
+ #include "hip_mempool_impl.hpp"
+ #include "hip_vm.hpp"
+ #include "platform/command.hpp"
++#if defined(STRATA_PAL792_WIN32_VMM)
++#include "Win32Pool.hpp"
++#endif
+ 
+ namespace hip {
+ 
+@@ -82,24 +85,26 @@
+     return ++it;
+   }
+   auto memory = it->first.second;
+-  const device::Memory* dev_mem = memory->getDeviceMemory(*device_->devices()[0]);
+-  void* dev_mem_vaddr = reinterpret_cast<void*>(dev_mem->virtualAddress());
++  // Retire the recorded free before dropping the backing storage or its OS handle.
++  it->second.SetEvent(nullptr);
+   total_size_ -= it->first.first;
+-  if (dev_mem_vaddr == nullptr) {
+-    dev_mem_vaddr = memory->getSvmPtr();
+-  }
+-
++  ReleaseBacking(memory);
++  return allocations_.erase(it);
++}
++
++void Heap::ReleaseBacking(amd::Memory* memory) {
++#if defined(STRATA_PAL792_WIN32_VMM)
++  if (Pal792Clr::Official::ReleaseWin32PoolBuffer(*memory)) return;
++#endif
+   if (memory->ipcShared()) {
+     memory->release();
+   } else if (use_vm_heap_) {
+     vm_heap_.Free(memory);
+   } else {
+-    amd::SvmBuffer::free(memory->getContext(), dev_mem_vaddr);
+-  }
+-  // Clear HIP event
+-  it->second.SetEvent(nullptr);
+-  // Remove the allocation from the map
+-  return allocations_.erase(it);
++    const auto* view = memory->getDeviceMemory(*device_->devices()[0], false);
++    void* address = view ? reinterpret_cast<void*>(view->virtualAddress()) : nullptr;
++    amd::SvmBuffer::free(memory->getContext(), address ? address : memory->getSvmPtr());
++  }
+ }
+ 
+ // ================================================================================================
+@@ -153,39 +158,38 @@
+ 
+ // ================================================================================================
+ void Heap::RemoveStream(Stream* stream) {
+-  for (auto it : allocations_) {
+-    it.second.safe_streams_.erase(stream);
+-  }
+-}
+-
+-// ================================================================================================
+-void Heap::SetAccess(hip::Device* device, bool enable) {
++  const auto id = stream->GetStreamId();
++  for (auto& it : allocations_) {
++    it.second.safe_streams_.erase(id);
++  }
++}
++
++// ================================================================================================
++static bool grantPoolAccess(amd::Memory& allocation, hip::Device& owner, hip::Device& peer) {
++  // The peer backend must grant access to the owner's backing allocation.
++  auto* backing = allocation.getDeviceMemory(*owner.devices()[0], false);
++  return backing && peer.devices()[0]->allowPeerAccess(backing);
++}
++
++bool Heap::GrantAccess(hip::Device* peer) const {
+   for (const auto& it : allocations_) {
+-    auto peer_device = device->asContext()->devices()[0];
+-    device::Memory* mem = it.first.second->getDeviceMemory(*peer_device);
+-    if (mem != nullptr) {
+-      if (!mem->getAllowedPeerAccess() && enable) {
+-        // Enable p2p access for the specified device
+-        peer_device->allowPeerAccess(mem);
+-        mem->setAllowedPeerAccess(true);
+-      } else if (mem->getAllowedPeerAccess() && !enable) {
+-        mem->setAllowedPeerAccess(false);
+-      }
+-    } else {
+-      LogError("Couldn't find device memory for P2P access");
+-    }
+-  }
++    if (!grantPoolAccess(*it.first.second, *device_, *peer)) return false;
++  }
++  return true;
+ }
+ 
+ // ================================================================================================
+ void* MemoryPool::AllocateMemory(size_t size, Stream* stream, void* dptr) {
+   std::scoped_lock lock(lock_pool_ops_);
++  if (imported_) return nullptr;
+ 
+   void* dev_ptr = nullptr;
+   MemoryTimestamp ts;
+   amd::Memory* memory = free_heap_.FindMemory(size, stream, Opportunistic(), dptr, &ts);
+   if (memory == nullptr) {
+-    if (Properties().maxSize != 0 && (max_total_size_ + size) > Properties().maxSize) {
++    const auto reserved = busy_heap_.GetTotalSize() + free_heap_.GetTotalSize();
++    if (Properties().maxSize != 0 &&
++        (size > Properties().maxSize || reserved > Properties().maxSize - size)) {
+       return nullptr;
+     }
+     amd::Context* context = device_->asContext();
+@@ -195,6 +199,13 @@
+     }
+     cl_svm_mem_flags flags = (state_.interprocess_) ? ROCCLR_MEM_INTERPROCESS : 0;
+     flags |= (state_.phys_mem_) ? ROCCLR_MEM_PHYMEM : 0;
++#if defined(STRATA_PAL792_WIN32_VMM)
++    if (win_pool_ && Pal792Clr::Official::UsesPalWin32Vmm(*context->devices()[0])) {
++      memory = win_pool_->allocate(*context, size);
++      if (!memory) return nullptr;
++      dev_ptr = memory->getSvmPtr();
++    } else
++#endif
+     if (state_.use_vm_heap_) {
+       dev_ptr = Alloc(size);
+     } else {
+@@ -217,13 +228,10 @@
+     // Saves the current device id so that it can be accessed later
+     memory->getUserData().deviceId = device_->deviceId();
+ 
+-    // Update access for the new allocation from other devices
+-    for (const auto& it : access_map_) {
+-      auto vdi_device = it.first->asContext()->devices()[0];
+-      device::Memory* mem = memory->getDeviceMemory(*vdi_device);
+-      if ((mem != nullptr) && (it.second != hipMemAccessFlagsProtNone)) {
+-        vdi_device->allowPeerAccess(mem);
+-        mem->setAllowedPeerAccess(true);
++    for (const auto& [peer, access] : access_map_) {
++      if (access != hipMemAccessFlagsProtNone && !grantPoolAccess(*memory, *device_, *peer)) {
++        busy_heap_.ReleaseBacking(memory);
++        return nullptr;
+       }
+     }
+   } else {
+@@ -295,8 +303,10 @@
+       cmd->release();
+     }
+ 
++    // Only work ordered after this free can reuse the allocation. Streams from
++    // the preceding allocation may have no dependency on the freeing stream.
++    ts.safe_streams_.clear();
+     if (stream != nullptr) {
+-      // The stream of destruction is a safe stream, because the app must handle sync
+       ts.AddSafeStream(stream);
+ 
+       // Preserve any caller-provided completion event even when marker creation is
+@@ -350,6 +360,7 @@
+ void MemoryPool::RemoveStream(Stream* stream) {
+   std::scoped_lock lock(lock_pool_ops_);
+ 
++  busy_heap_.RemoveStream(stream);
+   free_heap_.RemoveStream(stream);
+ }
+ 
+@@ -459,33 +470,30 @@
+ }
+ 
+ // ================================================================================================
+-void MemoryPool::SetAccess(hip::Device* device, hipMemAccessFlags flags) {
+-  std::scoped_lock lock(lock_pool_ops_);
+-
+-  // Check if the requested device is the pool device where memory was allocated
+-  if (device == device_) {
+-    return;
+-  }
+-
+-  hipMemAccessFlags current_flags = hipMemAccessFlagsProtNone;
+-
+-  // Check if access was enabled before
+-  if (access_map_.find(device) != access_map_.end()) {
+-    current_flags = access_map_[device];
+-  }
+-
+-  if (current_flags != flags) {
+-    bool enable_access = false;
+-    // Save the access state  in the device map
+-    access_map_[device] = flags;
+-    // Check if access is enabled
+-    if ((flags == hipMemAccessFlagsProtRead) || (flags == hipMemAccessFlagsProtReadWrite)) {
+-      enable_access = true;
+-    }
+-    // Update device access on the both pools
+-    busy_heap_.SetAccess(device, enable_access);
+-    free_heap_.SetAccess(device, enable_access);
+-  }
++hipError_t MemoryPool::SetAccess(const hipMemAccessDesc* descriptors, size_t count) try {
++  std::scoped_lock lock(lock_pool_ops_);
++  auto proposed = access_map_;
++  for (size_t i = 0; i < count; ++i) {
++    auto* peer = g_devices[descriptors[i].location.id];
++    if (peer == device_) continue;
++    if (descriptors[i].flags == hipMemAccessFlagsProtNone) proposed.erase(peer);
++    else proposed[peer] = descriptors[i].flags;
++  }
++  // The backend has no per-peer revoke primitive for an existing grant.
++  for (const auto& [peer, flags] : access_map_) {
++    if (flags != hipMemAccessFlagsProtNone && proposed.find(peer) == proposed.end()) {
++      return hipErrorNotSupported;
++    }
++  }
++  for (const auto& [peer, flags] : proposed) {
++    auto old = access_map_.find(peer);
++    if (old != access_map_.end() && old->second == flags) continue;
++    if (!busy_heap_.GrantAccess(peer) || !free_heap_.GrantAccess(peer)) return hipErrorNotSupported;
++  }
++  access_map_.swap(proposed);
++  return hipSuccess;
++} catch (const std::bad_alloc&) {
++  return hipErrorOutOfMemory;
+ }
+ 
+ // ================================================================================================
+@@ -516,6 +524,9 @@
+ // ================================================================================================
+ amd::Os::FileDesc MemoryPool::Export() {
+   std::scoped_lock lock(lock_pool_ops_);
++#if defined(STRATA_PAL792_WIN32_VMM)
++  if (win_pool_) return win_pool_->exportHandle();
++#endif
+   if (shared_ != nullptr) {
+     return shared_->handle_;
+   }
+@@ -558,4 +569,52 @@
+   }
+   return result;
+ }
++
++#if defined(STRATA_PAL792_WIN32_VMM)
++struct NativePoolPointer {
++  SharedMemPointer memory;
++  Pal792Clr::Official::Win32PoolKey pool;
++};
++static_assert(sizeof(NativePoolPointer) == sizeof(hipMemPoolPtrExportData));
++
++bool MemoryPool::ExportWin32Pointer(amd::Memory* memory, size_t offset, hipMemPoolPtrExportData* data) {
++  std::scoped_lock lock(lock_pool_ops_);
++  if (!win_pool_ || imported_ || !busy_heap_.IsActiveMemory(memory) || offset >= memory->getSize())
++    return false;
++  auto* dev = device_->devices()[0];
++  if (Pal792Clr::Official::UsesPalWin32Vmm(*dev))
++    return win_pool_->exportPointer(*memory, offset, data->reserved);
++  NativePoolPointer native{};
++  native.pool = win_pool_->key();
++  void* addr = static_cast<unsigned char*>(memory->getSvmPtr()) + offset;
++  if (!dev->IpcCreate(addr, &native.memory.size_, native.memory.handle_, &native.memory.offset_))
++    return false;
++  std::memcpy(data->reserved, &native, sizeof(native));
++  return true;
++}
++
++bool MemoryPool::ImportWin32Pointer(const hipMemPoolPtrExportData* data, void** ptr) {
++  std::scoped_lock lock(lock_pool_ops_);
++  if (!imported_ || !win_pool_) return false;
++  size_t offset{};
++  auto* dev = device_->devices()[0];
++  amd::Memory* memory{};
++  if (Pal792Clr::Official::UsesPalWin32Vmm(*dev)) {
++    memory = win_pool_->importPointer(*dev, data->reserved, offset);
++    if (!memory) return false;
++  } else {
++    NativePoolPointer native{};
++    std::memcpy(&native, data->reserved, sizeof(native));
++    if (native.pool != win_pool_->key() || native.memory.offset_ >= native.memory.size_) return false;
++    void* addr{};
++    if (!dev->IpcAttach(native.memory.handle_, native.memory.size_, 0, 0, &addr, &memory)) return false;
++    offset = native.memory.offset_;
++  }
++  memory->getUserData().deviceId = device_->deviceId();
++  busy_heap_.AddMemory(memory, nullptr);
++  retain();
++  *ptr = static_cast<unsigned char*>(memory->getSvmPtr()) + offset;
++  return true;
++}
++#endif
+ }  // namespace hip
+diff --git a/projects/clr/hipamd/src/hip_mempool_impl.hpp b/projects/clr/hipamd/src/hip_mempool_impl.hpp
+--- a/projects/clr/hipamd/src/hip_mempool_impl.hpp
++++ b/projects/clr/hipamd/src/hip_mempool_impl.hpp
+@@ -12,6 +12,9 @@
+ #include "platform/vmheap.hpp"
+ #include <unordered_map>
+ #include <unordered_set>
++#include <memory>
++
++namespace Pal792Clr::Official { class Win32Pool; }
+ 
+ namespace hip {
+ 
+@@ -27,19 +30,16 @@
+ struct MemoryTimestamp {
+   MemoryTimestamp(hip::Stream* stream = nullptr) {
+     if (stream != nullptr) {
+-      safe_streams_.insert(stream);
++      AddSafeStream(stream);
+     }
+   }
+   /// Adds a safe stream to the list of stream for possible reuse
+   void AddSafeStream(Stream* event_stream, Stream* wait_stream = nullptr) {
++    const auto event_id = event_stream ? event_stream->GetStreamId() : 0;
+     if (wait_stream == nullptr) {
+-      if (safe_streams_.find(event_stream) == safe_streams_.end()) {
+-        safe_streams_.insert(event_stream);
+-      }
+-    } else {
+-      if (safe_streams_.find(event_stream) != safe_streams_.end()) {
+-        safe_streams_.insert(wait_stream);
+-      }
++      safe_streams_.insert(event_id);
++    } else if (safe_streams_.count(event_id)) {
++      safe_streams_.insert(wait_stream->GetStreamId());
+     }
+   }
+   /// Changes last known valid event asociated with memory
+@@ -58,7 +58,7 @@
+   /// Returns if memory object is safe for reuse
+   bool IsSafeFind(hip::Stream* stream = nullptr, bool opportunistic = true) {
+     bool result = false;
+-    if (safe_streams_.find(stream) != safe_streams_.end()) {
++    if (safe_streams_.count(stream ? stream->GetStreamId() : 0)) {
+       // A safe stream doesn't require TS validation
+       result = true;
+     } else if (opportunistic && (event_ != nullptr)) {
+@@ -80,7 +80,7 @@
+     return result;
+   }
+ 
+-  std::unordered_set<hip::Stream*> safe_streams_;  //!< Safe streams for memory reuse
++  std::unordered_set<uint64_t> safe_streams_;  //!< Stream IDs survive reuse of a destroyed stream's address
+   hip::Event* event_ = nullptr;  //!< Last known HIP event, associated with the memory object
+   uint32_t refcount_ = 0;  //!< VA-mapping refcount: >0 means skip unmap/erase (graph caching)
+ };
+@@ -120,7 +120,8 @@
+   void RemoveStream(Stream* stream);
+ 
+   /// Enables P2P access to the provided device
+-  void SetAccess(hip::Device* device, bool enable);
++  bool GrantAccess(hip::Device* peer) const;
++  void ReleaseBacking(amd::Memory* memory);
+ 
+   /// Heap doesn't have any allocations
+   bool IsEmpty() const { return (allocations_.size() == 0) ? true : false; }
+@@ -317,7 +318,7 @@
+   hipError_t GetAttribute(hipMemPoolAttr attr, void* value);
+ 
+   /// Set memory pool access by different devices
+-  void SetAccess(hip::Device* device, hipMemAccessFlags flags);
++  hipError_t SetAccess(const hipMemAccessDesc* descriptors, size_t count);
+ 
+   /// Set memory pool access by different devices
+   void GetAccess(hip::Device* device, hipMemAccessFlags* flags);
+@@ -333,6 +334,17 @@
+ 
+   /// Returns properties of this memory pool
+   const hipMemPoolProps& Properties() const { return properties_; }
++  bool Imported() const { return imported_; }
++#ifdef _WIN32
++  void SetWin32Pool(std::shared_ptr<Pal792Clr::Official::Win32Pool> pool, bool imported) {
++    win_pool_ = std::move(pool);
++    imported_ = imported;
++    properties_.win32SecurityAttributes = nullptr;
++  }
++  bool HasWin32Pool() const { return win_pool_ != nullptr; }
++  bool ExportWin32Pointer(amd::Memory*, size_t, hipMemPoolPtrExportData*);
++  bool ImportWin32Pointer(const hipMemPoolPtrExportData*, void**);
++#endif
+ 
+   /// Accessors for the pool state
+   bool EventDependencies() const { return (state_.event_dependencies_) ? true : false; }
+@@ -383,6 +395,10 @@
+ 
+   hip::Device* device_;      //!< Hip device the heap will reside
+   SharedMemPool* shared_;    //!< Pointer to shared memory for IPC
++  bool imported_ = false;
++#ifdef _WIN32
++  std::shared_ptr<Pal792Clr::Official::Win32Pool> win_pool_;
++#endif
+   uint64_t max_total_size_;  //!< Max of total reserved memory in the pool since last reset
+ };
+ 
+diff --git a/projects/clr/hipamd/src/hip_module.cpp b/projects/clr/hipamd/src/hip_module.cpp
+--- a/projects/clr/hipamd/src/hip_module.cpp
++++ b/projects/clr/hipamd/src/hip_module.cpp
+@@ -277,13 +277,17 @@
+   }
+ 
+   if (attr == hipFuncAttributeMaxDynamicSharedMemorySize) {
+-    if ((value < 0) ||
+-        (value > (d_kernel->workGroupInfo()->availableLDSSize_ -
+-                  d_kernel->workGroupInfo()->localMemSize_))) {
++    auto* info = d_kernel->workGroupInfo();
++    if (value < 0 || info->localMemSize_ > info->availableLDSSize_ ||
++        static_cast<size_t>(value) > info->availableLDSSize_ - info->localMemSize_) {
++      LogPrintfError("Dynamic shared memory rejected: device=%d kernel=%s requested=%d "
++                     "static=%llu available=%zu",
++                     ihipGetDevice(), kernel->name().c_str(), value,
++                     static_cast<unsigned long long>(info->localMemSize_), info->availableLDSSize_);
+       HIP_RETURN(hipErrorInvalidValue);
+     }
+-    d_kernel->workGroupInfo()->maxDynamicSharedSizeBytes_ = value;
+-    d_kernel->workGroupInfo()->hasFuncMaxDynamicSharedSize_ = true;
++    info->maxDynamicSharedSizeBytes_ = value;
++    info->hasFuncMaxDynamicSharedSize_ = true;
+   }
+ 
+   if (attr == hipFuncAttributePreferredSharedMemoryCarveout) {
+@@ -404,21 +408,38 @@
+   }
+ 
+   if (params & amd::NDRangeKernelCommand::CooperativeGroups) {
+-    if (!device->info().cooperativeGroups_) {
++    if (!info.cooperativeGroups_) {
++      LogPrintfError("Device %d does not report cooperative launch support", deviceId);
+       return hipErrorLaunchFailure;
+     }
+     int num_blocks = 0;
+     int max_blocks_per_grid = 0;
+     int best_block_size = 0;
+-    int block_size = launch_params.local_.product();
++    const int block_size = static_cast<int>(launch_params.local_.product());
+     hipError_t err = hip_impl::ihipOccupancyMaxActiveBlocksPerMultiprocessor(
+         &num_blocks, &max_blocks_per_grid, &best_block_size, *device, f, block_size,
+         launch_params.sharedMemBytes_, true);
+     if (err != hipSuccess) {
+       return err;
+     }
+-    if (((launch_params.global_.product()) / block_size) > unsigned(max_blocks_per_grid)) {
++    // The potential occupancy is for the suggested block size. A smaller suggestion means
++    // even one requested block cannot fit. Keep the grid limit in the kernel's CU/WGP units.
++    if (best_block_size != block_size || max_blocks_per_grid <= 0) {
++      LogPrintfError("No cooperative residency for a block of %d threads on device %d",
++                     block_size, deviceId);
+       return hipErrorCooperativeLaunchTooLarge;
++    }
++    // Count partial groups on each axis. The product of three 32-bit global sizes can
++    // overflow even a 64-bit size_t, so divide the remaining capacity instead.
++    uint32_t remaining = static_cast<uint32_t>(max_blocks_per_grid);
++    for (unsigned axis = 0; axis < 3; ++axis) {
++      const uint32_t groups = 1 + (launch_params.global_[axis] - 1) / launch_params.local_[axis];
++      if (groups > remaining) {
++        LogPrintfError("Cooperative grid exceeds the limit of %d blocks on device %d",
++                       max_blocks_per_grid, deviceId);
++        return hipErrorCooperativeLaunchTooLarge;
++      }
++      remaining /= groups;
+     }
+   }
+   if (params & amd::NDRangeKernelCommand::CooperativeMultiDeviceGroups) {
+diff --git a/projects/clr/hipamd/src/hip_peer.cpp b/projects/clr/hipamd/src/hip_peer.cpp
+--- a/projects/clr/hipamd/src/hip_peer.cpp
++++ b/projects/clr/hipamd/src/hip_peer.cpp
+@@ -18,15 +18,15 @@
+   if (canAccessPeer == nullptr) {
+     return hipErrorInvalidValue;
+   }
+-  /* Peer cannot be self */
+-  if (deviceId == peerDeviceId) {
+-    *canAccessPeer = 0;
+-    return hipSuccess;
+-  }
+   /* Cannot exceed the max number of devices */
+   if (static_cast<size_t>(deviceId) >= g_devices.size() ||
+       static_cast<size_t>(peerDeviceId) >= g_devices.size()) {
+     return hipErrorInvalidDevice;
++  }
++  /* A valid device cannot be its own peer. */
++  if (deviceId == peerDeviceId) {
++    *canAccessPeer = 0;
++    return hipSuccess;
+   }
+   device = g_devices[deviceId]->devices()[0];
+   peer_device = g_devices[peerDeviceId]->devices()[0];
+@@ -143,34 +143,36 @@
+ hipError_t hipDeviceDisablePeerAccess(int peerDeviceId) {
+   HIP_INIT_API(hipDeviceDisablePeerAccess, peerDeviceId);
+   int deviceId = hip::getCurrentDevice()->deviceId();
++#if defined(_WIN32) && defined(WITH_PAL_DEVICE)
++  // For a valid peer the absence of an active grant is reported by DisablePeerAccess.
++  if (peerDeviceId == deviceId || static_cast<size_t>(peerDeviceId) >= g_devices.size()) {
++    HIP_RETURN(hipErrorInvalidDevice);
++  }
++#else
+   int canAccess = 0;
+   if ((hipSuccess != canAccessPeer(&canAccess, deviceId, peerDeviceId)) || (canAccess == 0)) {
+     HIP_RETURN(hipErrorInvalidDevice);
+   }
+-
+-  amd::Device* device = g_devices[deviceId]->devices()[0];
+-  amd::Device* peer_device = g_devices[peerDeviceId]->devices()[0];
+-  peer_device->disableP2P(device);
++#endif
+ 
+   HIP_RETURN(hip::getCurrentDevice()->DisablePeerAccess(peerDeviceId));
++}
++
++static hipError_t enablePeerAccess(int peerDeviceId, unsigned int flags) {
++  Device* device = getCurrentDevice();
++  int canAccess = 0;
++  if (flags != 0) {
++    return hipErrorInvalidValue;
++  }
++  if (canAccessPeer(&canAccess, device->deviceId(), peerDeviceId) != hipSuccess || !canAccess) {
++    return hipErrorInvalidDevice;
++  }
++  return device->EnablePeerAccess(peerDeviceId);
+ }
+ 
+ hipError_t hipDeviceEnablePeerAccess(int peerDeviceId, unsigned int flags) {
+   HIP_INIT_API(hipDeviceEnablePeerAccess, peerDeviceId, flags);
+-  int deviceId = hip::getCurrentDevice()->deviceId();
+-  int canAccess = 0;
+-  if (flags != 0) {
+-    HIP_RETURN(hipErrorInvalidValue);
+-  }
+-  if ((hipSuccess != canAccessPeer(&canAccess, deviceId, peerDeviceId)) || (canAccess == 0)) {
+-    HIP_RETURN(hipErrorInvalidDevice);
+-  }
+-
+-  amd::Device* device = g_devices[deviceId]->asContext()->devices()[0];
+-  amd::Device* peer_device = g_devices[peerDeviceId]->asContext()->devices()[0];
+-  peer_device->enableP2P(device);
+-
+-  HIP_RETURN(hip::getCurrentDevice()->EnablePeerAccess(peerDeviceId));
++  HIP_RETURN(enablePeerAccess(peerDeviceId, flags));
+ }
+ 
+ // Serialize copyStream against all pending work on peer device's blocking streams.
+@@ -250,15 +252,41 @@
+   HIP_RETURN(ihipMemcpy3D(&copyParms, stream, true));
+ }
+ 
++#if defined(_WIN32) && defined(WITH_PAL_DEVICE)
++// Windows device contexts are the handles returned by hipCtxGetCurrent and hipDevicePrimaryCtxRetain.
++static Device* findPeerContext(hipCtx_t ctx) {
++  const auto it = std::find(g_devices.begin(), g_devices.end(), reinterpret_cast<Device*>(ctx));
++  return it == g_devices.end() ? nullptr : *it;
++}
++#endif
++
+ hipError_t hipCtxEnablePeerAccess(hipCtx_t peerCtx, unsigned int flags) {
+   HIP_INIT_API(hipCtxEnablePeerAccess, peerCtx, flags);
+-
+-  HIP_RETURN(hipSuccess);
++#if defined(_WIN32) && defined(WITH_PAL_DEVICE)
++  Device* peer = findPeerContext(peerCtx);
++  if (!peer) {
++    HIP_RETURN(hipErrorInvalidContext);
++  }
++  HIP_RETURN(enablePeerAccess(peer->deviceId(), flags));
++#else
++  HIP_RETURN(hipSuccess);
++#endif
+ }
+ 
+ hipError_t hipCtxDisablePeerAccess(hipCtx_t peerCtx) {
+   HIP_INIT_API(hipCtxDisablePeerAccess, peerCtx);
+-
+-  HIP_RETURN(hipSuccess);
++#if defined(_WIN32) && defined(WITH_PAL_DEVICE)
++  Device* peer = findPeerContext(peerCtx);
++  if (!peer) {
++    HIP_RETURN(hipErrorInvalidContext);
++  }
++  if (peer == getCurrentDevice()) {
++    HIP_RETURN(hipErrorInvalidDevice);
++  }
++  // The context API reports PeerAccessNotEnabled when no grant is held for this peer.
++  HIP_RETURN(getCurrentDevice()->DisablePeerAccess(peer->deviceId()));
++#else
++  HIP_RETURN(hipSuccess);
++#endif
+ }
+ }  // namespace hip
+diff --git a/projects/clr/hipamd/src/hip_platform.cpp b/projects/clr/hipamd/src/hip_platform.cpp
+--- a/projects/clr/hipamd/src/hip_platform.cpp
++++ b/projects/clr/hipamd/src/hip_platform.cpp
+@@ -25,8 +25,13 @@
+     hipFunction_t func, int inputBlockSize, size_t dynamicSMemSize, bool bCalcPotentialBlkSz) {
+   const auto* kernel = hip::asKernel(func);
+ 
+-  const auto* wrkGrpInfo = kernel->getDeviceKernel(device)->workGroupInfo();
+-  const int maxWorkGroupSize = static_cast<int>(device.info().maxWorkGroupSize_);
++  const auto* deviceKernel = kernel->getDeviceKernel(device);
++  if (deviceKernel == nullptr) return hipErrorInvalidDevice;
++  const auto* wrkGrpInfo = deviceKernel->workGroupInfo();
++  const int maxWorkGroupSize = static_cast<int>(
++      std::min<size_t>(device.info().maxWorkGroupSize_, wrkGrpInfo->size_));
++  if (maxWorkGroupSize == 0) return hipErrorInvalidDeviceFunction;
++  if (inputBlockSize < 0) return hipErrorInvalidValue;
+ 
+   if (!bCalcPotentialBlkSz) {
+     if (inputBlockSize <= 0) {
+@@ -38,7 +43,7 @@
+       *numBlocksPerGrid = 0;
+       return hipSuccess;
+     }
+-  } else if (inputBlockSize > maxWorkGroupSize || inputBlockSize <= 0) {
++  } else if (inputBlockSize > maxWorkGroupSize || inputBlockSize == 0) {
+     inputBlockSize = maxWorkGroupSize;
+   }
+ 
+@@ -46,6 +51,7 @@
+   // Limited by SPI 32 per CU, hence 8 per SIMD
+   const size_t MaxWavesPerSimd = (device.isa().versionMajor() <= 9) ? 8 : 16;
+   const size_t wavefrontSize = wrkGrpInfo->wavefrontSize_;
++  if (wavefrontSize == 0) return hipErrorUnknown;
+   const bool adjust_for_wave64 = device.isa().versionMajor() >= 10 && wavefrontSize == 64;
+   const uint32_t VgprGranularity = adjust_for_wave64
+       ? device.info().vgprAllocGranularity_ >> 1
+@@ -53,9 +59,13 @@
+   const size_t maxVGPRs = adjust_for_wave64
+       ? device.info().vgprsPerSimd_ >> 1
+       : device.info().vgprsPerSimd_;
+-  const size_t VgprWaves = wrkGrpInfo->usedVGPRs_ > 0
+-      ? maxVGPRs / amd::alignUp(wrkGrpInfo->usedVGPRs_, VgprGranularity)
+-      : MaxWavesPerSimd;
++  size_t VgprWaves = MaxWavesPerSimd;
++  if (wrkGrpInfo->usedVGPRs_ > 0) {
++    if (VgprGranularity == 0) return hipErrorUnknown;
++    const size_t allocated = amd::alignUp(wrkGrpInfo->usedVGPRs_, VgprGranularity);
++    if (allocated == 0) return hipErrorUnknown;
++    VgprWaves = maxVGPRs / allocated;
++  }
+ 
+   if (VgprWaves == 0) {
+     // This should not happen ideally, but in case the value is
+@@ -73,6 +83,7 @@
+   const size_t sgprsPerWave =
+       amd::alignUp(wrkGrpInfo->usedSGPRs_, sgprAllocGranule) +
+       device.info().sgprTrapHandlerReserve_;
++  if (wrkGrpInfo->usedSGPRs_ > 0 && sgprsPerWave == 0) return hipErrorUnknown;
+   const size_t GprWaves = wrkGrpInfo->usedSGPRs_ > 0
+       ? std::min(VgprWaves, device.info().sgprsPerSimd_ / sgprsPerWave)
+       : VgprWaves;
+@@ -100,21 +111,22 @@
+   const uint64_t lds_pool_size = static_cast<uint64_t>(device.info().localMemSizePerCU_) *
+       (wrkGrpInfo->isWGPMode_ ? 2 : 1);
+ 
+-  // HW allocates LDS in fixed size alignment, so a workgroup is accounted for
+-  // the aligned size rather than for the exact number of bytes requested.
+-  const size_t lds_granularity = device.isa().ldsAlignment();
+-  const size_t requested_lds = wrkGrpInfo->usedLDSSize_ + dynamicSMemSize;
+-  const size_t total_used_lds = lds_granularity != 0
+-      ? ((requested_lds + lds_granularity - 1) / lds_granularity) * lds_granularity
+-      : requested_lds;
+-
+-  const int lds_occupancy_wgs = total_used_lds != 0
+-      ? static_cast<int>(lds_pool_size / total_used_lds) : INT_MAX;
++  // A size_t occupancy query can overflow either the sum or its alignment.
++  // Check the pool first, then count whole LDS allocation granules.
++  int lds_occupancy_wgs = 0;
++  const uint64_t static_lds = wrkGrpInfo->usedLDSSize_;
++  if (static_lds <= lds_pool_size && dynamicSMemSize <= lds_pool_size - static_lds) {
++    const uint64_t requested_lds = static_lds + dynamicSMemSize;
++    const uint64_t granule = std::max<uint64_t>(1, device.isa().ldsAlignment());
++    lds_occupancy_wgs = requested_lds == 0 ? INT_MAX : static_cast<int>(
++        (lds_pool_size / granule) / (1 + (requested_lds - 1) / granule));
++  }
+   // Calculate how many blocks of inputBlockSize we can fit per CU
+   // Need to align with hardware wavefront size. If they want 65 threads, but
+   // waves are 64, then we need 128 threads per block.
+   // So this calculates how many blocks we can fit.
+   const int aligned_input_size = amd::alignUp(inputBlockSize, wrkGrpInfo->wavefrontSize_);
++  if (alu_limited_threads <= 0 || aligned_input_size <= 0) return hipErrorUnknown;
+   *maxBlocksPerCU = alu_limited_threads / aligned_input_size;
+   // Unless those blocks are further constrained by LDS size.
+   *maxBlocksPerCU = std::min(*maxBlocksPerCU, lds_occupancy_wgs);
+@@ -126,10 +138,9 @@
+         ? (*maxBlocksPerCU / 2) : (*maxBlocksPerCU * 2);
+   }
+ 
+-  // Return optimal block size: min of ALU limit and requested size
+-  *bestBlockSize = std::min(alu_limited_threads, aligned_input_size);
+-  // Calculate blocks per CU for full occupancy
+-  const int bestBlocksPerCU = alu_limited_threads / (*bestBlockSize);
++  // The launch uses the requested threads. The scheduler reserves whole waves.
++  *bestBlockSize = std::min(alu_limited_threads, inputBlockSize);
++  const int bestBlocksPerCU = alu_limited_threads / std::min(alu_limited_threads, aligned_input_size);
+   const uint32_t maxCUs = (wrkGrpInfo->isWGPMode_ != device.settings().enableWgpMode_)
+       ? (wrkGrpInfo->isWGPMode_
+           ? device.info().maxComputeUnits_ / 2
+diff --git a/projects/clr/hipamd/src/hip_prof_gen.py b/projects/clr/hipamd/src/hip_prof_gen.py
+--- a/projects/clr/hipamd/src/hip_prof_gen.py
++++ b/projects/clr/hipamd/src/hip_prof_gen.py
+@@ -195,7 +195,7 @@
+   global line_num
+   inp_file = inp_file_p
+ 
+-  beg_pattern = re.compile(r'^(hipError_t|const char\s*\*)\s+([^\(]+)\(');
++  beg_pattern = re.compile(r'^(hipError_t|const char\s*\*)\s+((?:__)?hip[A-Za-z0-9_]*)\(');
+   api_pattern = re.compile(r'^(hipError_t|const char\s*\*)\s+([^\(]+)\(([^\)]*)\)');
+   end_pattern = re.compile(r'Texture');
+   hidden_pattern = re.compile(r'__attribute__\(\(visibility\("hidden"\)\)\)')
+@@ -268,7 +268,7 @@
+   inp_file = inp_file_p
+ 
+   # API method begin pattern
+-  beg_pattern = re.compile(r'^(hipError_t|const char\s*\*)\s+[^\(]+\(');
++  beg_pattern = re.compile(r'^(hipError_t|const char\s*\*)\s+((?:__)?hip[A-Za-z0-9_]*)\(');
+   # API declaration pattern
+   decl_pattern = re.compile(r'^(hipError_t|const char\s*\*)\s+([^\(]+)\(([^\)]*)\)\s*;');
+   # API definition pattern
+diff --git a/projects/clr/hipamd/src/hip_profile.cpp b/projects/clr/hipamd/src/hip_profile.cpp
+--- a/projects/clr/hipamd/src/hip_profile.cpp
++++ b/projects/clr/hipamd/src/hip_profile.cpp
+@@ -7,16 +7,48 @@
+ #include <hip/hip_runtime.h>
+ 
+ #include "hip_internal.hpp"
++#if defined(_WIN32) && defined(WITH_PAL_DEVICE)
++#include <mutex>
++#include "profiler/hip_clr_profiler.hpp"
++#endif
+ 
+ namespace hip {
++#if defined(_WIN32) && defined(WITH_PAL_DEVICE)
++namespace {
++std::mutex profilerControlMutex;
++bool legacyProfilerActive = false;
++}
++#endif
++
+ hipError_t hipProfilerStart() {
+   HIP_INIT_API(hipProfilerStart);
++#if defined(_WIN32) && defined(WITH_PAL_DEVICE)
++  {
++    std::lock_guard<std::mutex> guard(profilerControlMutex);
++    if (!legacyProfilerActive) {
++      HipProfilerEnableExt();
++      legacyProfilerActive = true;
++    }
++  }
++  HIP_RETURN(hipSuccess);
++#else
+   HIP_RETURN(hipErrorNotSupported);
++#endif
+ }
+-
+ 
+ hipError_t hipProfilerStop() {
+   HIP_INIT_API(hipProfilerStop);
++#if defined(_WIN32) && defined(WITH_PAL_DEVICE)
++  {
++    std::lock_guard<std::mutex> guard(profilerControlMutex);
++    if (legacyProfilerActive) {
++      HipProfilerDisableExt();
++      legacyProfilerActive = false;
++    }
++  }
++  HIP_RETURN(hipSuccess);
++#else
+   HIP_RETURN(hipErrorNotSupported);
++#endif
+ }
+ }  // namespace hip
+diff --git a/projects/clr/hipamd/src/hip_stream.cpp b/projects/clr/hipamd/src/hip_stream.cpp
+--- a/projects/clr/hipamd/src/hip_stream.cpp
++++ b/projects/clr/hipamd/src/hip_stream.cpp
+@@ -52,6 +52,29 @@
+ }
+ 
+ // ================================================================================================
++#ifdef STRATA_PAL792_STREAM_ERRORS
++static hipError_t streamCommandError(cl_int status) {
++  switch (status) {
++    case CL_SUCCESS: return hipSuccess;
++    case CL_INVALID_OPERATION: return hipErrorNotSupported;
++    case CL_INVALID_VALUE: return hipErrorInvalidValue;
++    case CL_OUT_OF_HOST_MEMORY: return hipErrorOutOfMemory;
++    case CL_EXEC_STATUS_ERROR_FOR_EVENTS_IN_WAIT_LIST: return hipErrorLaunchFailure;
++    default: return hipErrorUnknown;
++  }
++}
++#endif
++
++hipError_t Stream::Synchronize(bool cpu_wait) {
++#ifdef STRATA_PAL792_STREAM_ERRORS
++  const hipError_t status = streamCommandError(finishWithStatus(cpu_wait));
++  if (status != hipSuccess) return status;
++#else
++  finish(cpu_wait);
++#endif
++  return GetAndClearAsyncError();
++}
++
+ // Out of line so that captureGraph_'s deleter is instantiated where hip::Graph is complete.
+ Stream::~Stream() = default;
+ 
+@@ -480,13 +503,22 @@
+ // ================================================================================================
+ hipError_t hipStreamSynchronize_common(hipStream_t stream) {
+   getStreamPerThread(stream);
++#ifdef STRATA_PAL792_STREAM_ERRORS
++  if (stream == hipStreamLegacy) stream = nullptr;
++#endif
+ 
+   if (stream == nullptr) {
+     // Sync blocking streams only on the null stream
+     constexpr bool kBlockingOnly = true;
+     auto* device = getCurrentDevice();
++#ifdef STRATA_PAL792_STREAM_ERRORS
++    hipError_t status = hipSuccess;
++    device->SyncAllStreams(false, kBlockingOnly, &status);
++    return status;
++#else
+     device->SyncAllStreams(false, kBlockingOnly);
+     return device->GetAndClearBlockingStreamsAsyncError();
++#endif
+   }
+ 
+   CHECK_STREAM_DETACHED(stream);
+@@ -497,9 +529,10 @@
+ 
+   constexpr bool wait = false;
+   auto hip_stream = hip::getStream(stream, wait);
+-  hip_stream->finish();
++  if (hip_stream == nullptr) return hipErrorOutOfMemory;
++  const hipError_t status = hip_stream->Synchronize();
+   hip_stream->GetDevice()->ReleaseFreedMemory();
+-  return hip_stream->GetAndClearAsyncError();
++  return status;
+ }
+ 
+ // ================================================================================================
+@@ -655,6 +688,9 @@
+ // ================================================================================================
+ hipError_t hipStreamQuery_common(hipStream_t stream) {
+   getStreamPerThread(stream);
++#ifdef STRATA_PAL792_STREAM_ERRORS
++  if (stream == hipStreamLegacy) stream = nullptr;
++#endif
+ 
+   CHECK_STREAM_DETACHED(stream);
+ 
+@@ -665,6 +701,7 @@
+ 
+   const bool wait = (stream == nullptr);
+   hip::Stream* hip_stream = hip::getStream(stream, wait);
++  if (hip_stream == nullptr) return hipErrorOutOfMemory;
+ 
+   if (hip_stream->vdev()->isFenceDirty()) {
+     amd::Command* command = new amd::Marker(*hip_stream, kMarkerDisableFlush);
+@@ -673,30 +710,28 @@
+   }
+ 
+   amd::Command* command = hip_stream->getLastQueuedCommand(true);
+-  if (command == nullptr) {
+-    // Nothing was submitted to the queue.
+-    return hip_stream->GetAndClearAsyncError();
+-  }
+-
+-  amd::Event& event = command->event();
+-  if (command->type() != 0) {
+-    event.notifyCmdQueue();
+-  }
+-
+-  // Check HW status of the ROCclr event. Note: not all ROCclr modes support HW status.
+-  bool ready = command->queue()->device().IsHwEventReady(event);
+-  if (!ready) {
+-    ready = (command->status() == CL_COMPLETE);
+-  }
+-  command->release();
+-
+-  if (!ready) {
+-    return hipErrorNotReady;
+-  }
+-
+-  // Stream is complete — opportunistically release its HW queue if idle.
+-  hip_stream->vdev()->ReleaseHwQueue();
+-  return hip_stream->GetAndClearAsyncError();
++  bool ready = true;
++  if (command != nullptr) {
++    amd::Event& event = command->event();
++    if (command->type() != 0) event.notifyCmdQueue();
++    ready = command->queue()->device().IsHwEventReady(event);
++    if (!ready) {
++#ifdef STRATA_PAL792_STREAM_ERRORS
++      ready = command->status() <= CL_COMPLETE;
++#else
++      ready = command->status() == CL_COMPLETE;
++#endif
++    }
++    command->release();
++    if (ready) hip_stream->vdev()->ReleaseHwQueue();
++  }
++#ifdef STRATA_PAL792_STREAM_ERRORS
++  // Observe failures after the command's terminal state has been published. Query does not consume them.
++  const cl_int error = stream == nullptr ? hip_stream->GetDevice()->PeekBlockingStreamError()
++                                         : hip_stream->streamErrors().read(false);
++  if (error != CL_SUCCESS) return streamCommandError(error);
++#endif
++  return ready ? hip_stream->GetAndClearAsyncError() : hipErrorNotReady;
+ }
+ 
+ // ================================================================================================
+diff --git a/projects/clr/hipamd/src/hip_stream_ops.cpp b/projects/clr/hipamd/src/hip_stream_ops.cpp
+--- a/projects/clr/hipamd/src/hip_stream_ops.cpp
++++ b/projects/clr/hipamd/src/hip_stream_ops.cpp
+@@ -44,7 +44,7 @@
+ 
+ hipError_t ihipStreamOperation(hipStream_t stream, cl_command_type cmdType, void* ptr,
+                                uint64_t value, uint64_t mask, unsigned int flags,
+-                               size_t sizeBytes) {
++                               size_t sizeBytes, amd::Command** capturedCommand) {
+   size_t offset = 0;
+   unsigned int outFlags = 0;
+ 
+@@ -59,7 +59,8 @@
+   // Reject work submission on a stream whose owning ctx has been destroyed.
+   CHECK_STREAM_DETACHED(stream);
+ 
+-  amd::Memory* memory = getMemoryObject(hip::getCurrentDevice(), ptr, offset);
++  hip::Stream* hip_stream = hip::getStream(stream);
++  amd::Memory* memory = getMemoryObject(hip_stream->GetDevice(), ptr, offset);
+   if (!memory) {
+     return hipErrorInvalidValue;
+   }
+@@ -108,7 +109,6 @@
+     return hipErrorInvalidValue;
+   }
+ 
+-  hip::Stream* hip_stream = hip::getStream(stream);
+   amd::Command::EventWaitList waitList;
+ 
+   amd::StreamOperationCommand* command =
+@@ -117,6 +117,10 @@
+ 
+   if (command == nullptr) {
+     return hipErrorOutOfMemory;
++  }
++  if (capturedCommand != nullptr) {
++    *capturedCommand = command;
++    return hipSuccess;
+   }
+   command->enqueue();
+   command->release();
+diff --git a/projects/clr/hipamd/src/hip_surface.cpp b/projects/clr/hipamd/src/hip_surface.cpp
+--- a/projects/clr/hipamd/src/hip_surface.cpp
++++ b/projects/clr/hipamd/src/hip_surface.cpp
+@@ -8,19 +8,18 @@
+ 
+ #include "hip_internal.hpp"
+ #include <hip/surface_types.h>
++#ifdef STRATA_PAL792_WIN32_VMM
++#include "Win32Vmm.hpp"
++#endif
+ 
+ struct __hip_surface {
+   uint32_t imageSRD[HIP_IMAGE_OBJECT_SIZE_DWORD];
+   amd::Image* image;
+   hipResourceDesc resDesc;
+ 
+-  __hip_surface(amd::Image* image_, const hipResourceDesc& resDesc_)
++  __hip_surface(amd::Image* image_, const hipResourceDesc& resDesc_, const void* descriptor)
+       : image(image_), resDesc(resDesc_) {
+-    amd::Context& context = *hip::getCurrentDevice()->asContext();
+-    amd::Device& device = *context.devices()[0];
+-
+-    device::Memory* imageMem = image->getDeviceMemory(device);
+-    std::memcpy(imageSRD, imageMem->cpuSrd(), sizeof(imageSRD));
++    std::memcpy(imageSRD, descriptor, sizeof(imageSRD));
+   }
+ };
+ 
+@@ -62,6 +61,14 @@
+     return hipErrorInvalidValue;
+   }
+   image = as_amd(memObj)->asImage();
++  if (!image) return hipErrorInvalidValue;
++  auto* deviceImage = image->getDeviceMemory(*device);
++#ifdef STRATA_PAL792_WIN32_VMM
++  const void* descriptor = deviceImage ? Pal792Clr::Official::GetWin32SurfaceSrd(*deviceImage) : nullptr;
++#else
++  const void* descriptor = deviceImage ? deviceImage->cpuSrd() : nullptr;
++#endif
++  if (!descriptor) return hipErrorNotSupported;
+ 
+   void* surfObjectBuffer = nullptr;
+   hipError_t err =
+@@ -69,7 +76,7 @@
+   if (surfObjectBuffer == nullptr || err != hipSuccess) {
+     return hipErrorOutOfMemory;
+   }
+-  *pSurfObject = new (surfObjectBuffer) __hip_surface{image, *pResDesc};
++  *pSurfObject = new (surfObjectBuffer) __hip_surface{image, *pResDesc, descriptor};
+ 
+   return hipSuccess;
+ }
+diff --git a/projects/clr/hipamd/src/hip_texture.cpp b/projects/clr/hipamd/src/hip_texture.cpp
+--- a/projects/clr/hipamd/src/hip_texture.cpp
++++ b/projects/clr/hipamd/src/hip_texture.cpp
+@@ -46,7 +46,7 @@
+                             const size_t imageHeight, const size_t imageDepth,
+                             const size_t imageArraySize, const size_t imageRowPitch,
+                             const size_t imageSlicePitch, const uint32_t numMipLevels,
+-                            const size_t offset, amd::Memory* buffer, hipError_t& status);
++                            const size_t offset, amd::Memory* buffer, hipError_t& status, cl_mem_flags imageFlags = CL_MEM_READ_WRITE);
+ 
+ static bool ValidateDevicePointer(const void* ptr) {
+   amd::Device* curDev = hip::getCurrentDevice()->devices()[0];
+@@ -253,7 +253,8 @@
+       break;
+     }
+     case hipResourceTypeMipmappedArray: {
+-      cl_mem memObj = reinterpret_cast<cl_mem>(pResDesc->res.array.array->data);
++      const auto* mipmap = pResDesc->res.mipmap.mipmap;
++      cl_mem memObj = reinterpret_cast<cl_mem>(mipmap->data);
+       if (!is_valid(memObj)) {
+         return hipErrorInvalidValue;
+       }
+@@ -262,8 +263,8 @@
+       hipTextureReadMode readMode = pTexDesc->readMode;
+       // 32-bit integer format will not be promoted, regardless of whether or not
+       // this hipTextureDesc::readMode is set hipReadModeNormalizedFloat is specified.
+-      if ((pResDesc->res.array.array->Format == HIP_AD_FORMAT_SIGNED_INT32) ||
+-          (pResDesc->res.array.array->Format == HIP_AD_FORMAT_UNSIGNED_INT32)) {
++      if (mipmap->format == HIP_AD_FORMAT_SIGNED_INT32 ||
++          mipmap->format == HIP_AD_FORMAT_UNSIGNED_INT32) {
+         readMode = hipReadModeElementType;
+       }
+ 
+@@ -366,10 +367,17 @@
+     }
+   }
+ 
++  if (!image) return hipErrorInvalidValue;
++  auto* deviceImage = image->getDeviceMemory(*device);
++  if (!deviceImage || !deviceImage->cpuSrd()) {
++    image->release();
++    return hipErrorNotSupported;
++  }
+   void* texObjectBuffer = nullptr;
+   hipError_t err =
+       ihipMalloc(&texObjectBuffer, sizeof(__hip_texture), CL_MEM_SVM_FINE_GRAIN_BUFFER);
+   if (texObjectBuffer == nullptr || err != hipSuccess) {
++    image->release();
+     return hipErrorOutOfMemory;
+   }
+   *pTexObject = new (texObjectBuffer)
+diff --git a/projects/clr/hipamd/src/hip_vm.cpp b/projects/clr/hipamd/src/hip_vm.cpp
+--- a/projects/clr/hipamd/src/hip_vm.cpp
++++ b/projects/clr/hipamd/src/hip_vm.cpp
+@@ -5,10 +5,45 @@
+  */
+ 
+ #include <hip/hip_runtime.h>
++#include <mutex>
+ #include <set>
+ #include "hip_internal.hpp"
+ #include "hip_vm.hpp"
++#ifdef STRATA_PAL792_WIN32_VMM
++#include <limits>
++#include "Win32Vmm.hpp"
++#include <hip/hip_gfx906_sparse.h>
++#endif
+ namespace hip {
++
++// Serialize host-side VA transactions across registry lookups and refcount
++// updates. GPU queue workers never take this lock while SyncAllStreams waits.
++static std::mutex vmmApiMutex;
++#ifdef STRATA_PAL792_WIN32_VMM
++// Only public references grant the right to add mappings. Existing mappings
++// and queued commands hold the backing object independently.
++static std::mutex sparsePoolMutex;
++static std::unordered_map<hipMemGenericAllocationHandle_t, size_t> sparsePoolRefs;
++
++class SparseTileCommand final : public amd::Command {
++ public:
++  SparseTileCommand(hip::Stream& stream, amd::Image& image, size_t tile, amd::Memory* backing, size_t offset)
++      : Command(stream, 1), image_(image), tile_(tile), backing_(backing), offset_(offset) {
++    if (backing_) backing_->retain();
++  }
++  ~SparseTileCommand() override { if (backing_) backing_->release(); }
++  void submit(amd::device::VirtualDevice& queue) override {
++    const cl_int rc = Pal792Clr::Official::BindSparseTile(image_(), queue.device(), tile_, backing_, offset_);
++    if (rc != CL_SUCCESS) setStatus(rc);
++  }
++ private:
++  amd::SharedReference<amd::Image> image_;
++  size_t tile_;
++  amd::Memory* backing_;
++  size_t offset_;
++};
++static_assert(sizeof(SparseTileCommand) <= sizeof(amd::ComputeCommand));
++#endif
+ 
+ static_assert(static_cast<uint32_t>(hipMemAccessFlagsProtNone) ==
+                   static_cast<uint32_t>(amd::Device::VmmAccess::kNone),
+@@ -45,6 +80,7 @@
+ 
+ hipError_t hipMemAddressFree(void* devPtr, size_t size) {
+   HIP_INIT_API(hipMemAddressFree, devPtr, size);
++  std::lock_guard guard(vmmApiMutex);
+   hipError_t status = hipSuccess;
+   if (devPtr == nullptr || size == 0) {
+     HIP_RETURN(hipErrorInvalidValue);
+@@ -54,9 +90,12 @@
+     LogPrintfError("Cannot find the Virtual MemObj entry for this addr %p", devPtr);
+     HIP_RETURN(hipErrorInvalidValue);
+   }
++  if (memObj->getSvmPtr() != devPtr || memObj->getSize() != size) {
++    HIP_RETURN(hipErrorInvalidValue);
++  }
+   // Single call frees address range for all devices.
+-  if (!(g_devices[0]->devices()[0]->virtualFree(devPtr))) {
+-    status = hipErrorUnknown;
++  if (!memObj->getContext().devices()[0]->virtualFree(devPtr)) {
++    HIP_RETURN(hipErrorInvalidValue);
+   }
+   memObj->release();
+   HIP_RETURN(status);
+@@ -65,12 +104,15 @@
+ hipError_t hipMemAddressReserve(void** ptr, size_t size, size_t alignment, void* addr,
+                                 unsigned long long flags) {
+   HIP_INIT_API(hipMemAddressReserve, ptr, size, alignment, addr, flags);
++  std::lock_guard guard(vmmApiMutex);
+ 
+   if (ptr == nullptr || flags != 0) {
+     HIP_RETURN(hipErrorInvalidValue);
+   }
+ 
+-  const auto& dev_info = g_devices[0]->devices()[0]->info();
++  auto* reserve_device = hip::getCurrentDevice()->devices()[0];
++  const auto& dev_info = reserve_device->info();
++  if (!dev_info.virtualMemAllocGranularityMinimum_) { HIP_RETURN(hipErrorNotSupported); }
+   if (size == 0 || ((size % dev_info.virtualMemAllocGranularityMinimum_) != 0) ||
+       ((alignment & (alignment - 1)) != 0)) {
+     HIP_RETURN(hipErrorInvalidValue);
+@@ -78,13 +120,13 @@
+ 
+   // Initialize the ptr, single virtual alloc call would reserve va range for all devices.
+   *ptr = nullptr;
+-  *ptr = g_devices[0]->devices()[0]->virtualAlloc(addr, size, alignment);
++  *ptr = reserve_device->virtualAlloc(addr, size, alignment);
+   if (*ptr == nullptr) {
+     HIP_RETURN(hipErrorOutOfMemory);
+   }
+ 
+   // If requested address was not allocated, printf error message.
+-  if (addr != nullptr && addr == *ptr) {
++  if (addr != nullptr && addr != *ptr) {
+     LogPrintfError("Requested address was not allocated. Allocated address : %p ", *ptr);
+   }
+ 
+@@ -118,7 +160,17 @@
+     }
+   }
+ 
++#ifdef STRATA_PAL792_WIN32_VMM
++  auto* owner = prop->location.type == hipMemLocationTypeDevice
++      ? g_devices[prop->location.id] : hip::getCurrentDevice();
++  const bool pal = ::Pal792Clr::Official::UsesPalWin32Vmm(*owner->devices()[0]);
++  if (pal && prop->requestedHandleTypes != hipMemHandleTypeNone &&
++      prop->requestedHandleTypes != hipMemHandleTypeWin32) { HIP_RETURN(hipErrorNotSupported); }
++#endif
+   if (prop->requestedHandleTypes != hipMemHandleTypeNone &&
++#ifdef STRATA_PAL792_WIN32_VMM
++      !(pal && prop->requestedHandleTypes == hipMemHandleTypeWin32) &&
++#endif
+       prop->requestedHandleTypes != hipMemHandleTypePosixFileDescriptor &&
+       prop->requestedHandleType  != hipMemHandleTypeFabric) {
+     HIP_RETURN(hipErrorNotSupported);
+@@ -146,7 +198,7 @@
+     ihipFlags |= (static_cast<cl_svm_mem_flags>(numaNode + 1) << ROCCLR_MEM_HOST_NUMA_NODE_SHIFT) &
+                  ROCCLR_MEM_HOST_NUMA_NODE_MASK;
+   }
+-  hip::Device* dev = hip::getCurrentDevice();
++  hip::Device* dev = useHostDevice ? hip::getCurrentDevice() : g_devices[prop->location.id];
+   amd::Context* curDevContext = dev->asContext();
+   amd::Context* amdContext = useHostDevice ? hip::host_context : curDevContext;
+ 
+@@ -159,29 +211,63 @@
+   if (dev_info.maxPhysicalMemAllocSize_ < size) {
+     HIP_RETURN(hipErrorOutOfMemory);
+   }
+-  if (size % dev_info.memBaseAddrAlign_ != 0) {
+-    HIP_RETURN(hipErrorInvalidValue);
+-  }
+-
+-  void* ptr = amd::SvmBuffer::malloc(*amdContext, ihipFlags, size, dev_info.memBaseAddrAlign_,
+-                                     useHostDevice ? curDevContext->svmDevices()[0] : nullptr);
+-
+-  // Handle out of memory cases,
+-  if (ptr == nullptr) {
+-    size_t free = 0, total = 0;
+-    hipError_t hip_error = ihipMemGetInfo(&free, &total);
+-    if (hip_error == hipSuccess) {
+-      LogPrintfError(
+-          "Allocation failed : Device memory : required :%zu | free :%zu"
+-          "| total :%zu",
+-          size, free, total);
+-    }
+-    HIP_RETURN(hipErrorOutOfMemory);
+-  }
+-
+-  // Add this to amd::Memory object, so this ptr is accesible for other hipmemory operations.
+-  size_t offset = 0;  // this is ignored
+-  amd::Memory* phys_mem_obj = getMemoryObject(dev, ptr, offset);
++#ifdef STRATA_PAL792_WIN32_VMM
++  if (pal && !dev_info.virtualMemAllocGranularityMinimum_) { HIP_RETURN(hipErrorNotSupported); }
++  const size_t alignment = pal ? dev_info.virtualMemAllocGranularityMinimum_ : dev_info.memBaseAddrAlign_;
++#else
++  const size_t alignment = dev_info.memBaseAddrAlign_;
++#endif
++  if (!alignment || size % alignment != 0) {
++    HIP_RETURN(hipErrorInvalidValue);
++  }
++
++  amd::Memory* phys_mem_obj = nullptr;
++#ifdef STRATA_PAL792_WIN32_VMM
++  if (pal && prop->allocFlags.usage == hipMemAllocationUsageTilePool) {
++    if (prop->requestedHandleTypes != hipMemHandleTypeNone || isHostMemBacked ||
++        prop->type != hipMemAllocationTypePinned || prop->allocFlags.compressionType ||
++        prop->allocFlags.gpuDirectRDMACapable) { HIP_RETURN(hipErrorNotSupported); }
++    const auto rc = ::Pal792Clr::Official::CreateWin32VmmPhysical(*amdContext, size, nullptr, phys_mem_obj);
++    if (rc != CL_SUCCESS) { HIP_RETURN(ConvertCLErrorIntoHIPError(rc)); }
++  } else if (pal && prop->requestedHandleTypes == hipMemHandleTypeWin32) {
++    if (isHostMemBacked || prop->type != hipMemAllocationTypePinned ||
++        prop->allocFlags.compressionType || prop->allocFlags.gpuDirectRDMACapable || prop->allocFlags.usage) {
++      HIP_RETURN(hipErrorNotSupported);
++    }
++    const cl_int status = ::Pal792Clr::Official::CreateWin32VmmPhysical(*amdContext, size, prop->win32HandleMetaData, phys_mem_obj);
++    if (status == CL_INVALID_OPERATION) { HIP_RETURN(hipErrorNotSupported); }
++    if (status != CL_SUCCESS) { HIP_RETURN(ConvertCLErrorIntoHIPError(status)); }
++  } else if (prop->requestedHandleTypes == hipMemHandleTypeNone && !isHostMemBacked &&
++             prop->type == hipMemAllocationTypePinned && !prop->allocFlags.compressionType &&
++             !prop->allocFlags.gpuDirectRDMACapable && !prop->allocFlags.usage &&
++             ::Pal792Clr::Official::SupportsWin32ReadOnlyVmm(*amdContext->devices()[0])) {
++    // An internally shared allocation supplies a WDDM paging handle for read-only
++    // aliases. The HIP handle remains private. Keep the native allocator as fallback.
++    ::Pal792Clr::Official::CreateWin32VmmPhysical(*amdContext, size, nullptr, phys_mem_obj);
++  }
++  if (!phys_mem_obj)
++#endif
++  {
++    void* ptr = amd::SvmBuffer::malloc(*amdContext, ihipFlags, size, dev_info.memBaseAddrAlign_,
++                                       useHostDevice ? curDevContext->svmDevices()[0] : nullptr);
++
++    // Handle out of memory cases,
++    if (ptr == nullptr) {
++      size_t free = 0, total = 0;
++      hipError_t hip_error = ihipMemGetInfo(&free, &total);
++      if (hip_error == hipSuccess) {
++        LogPrintfError(
++            "Allocation failed : Device memory : required :%zu | free :%zu"
++            "| total :%zu",
++            size, free, total);
++      }
++      HIP_RETURN(hipErrorOutOfMemory);
++    }
++
++    // Add this to amd::Memory object, so this ptr is accesible for other hipmemory operations.
++    size_t offset = 0;  // this is ignored
++    phys_mem_obj = getMemoryObject(dev, ptr, offset);
++  }
+   // saves the current device id so that it can be accessed later. For host-NUMA
+   // allocations location.id is a NUMA node id (not a device index), so record the
+   // current device for the device-indexed bookkeeping and keep the node separately.
+@@ -191,7 +277,18 @@
+   phys_mem_obj->getUserData().numaNode = numaNode;
+   phys_mem_obj->getUserData().data = new hip::GenericAllocation(*phys_mem_obj, size, *prop);
+   *handle = reinterpret_cast<hipMemGenericAllocationHandle_t>(phys_mem_obj->getUserData().data);
+-
++#ifdef STRATA_PAL792_WIN32_VMM
++  if (pal && prop->allocFlags.usage == hipMemAllocationUsageTilePool) {
++    try {
++      std::lock_guard lock(sparsePoolMutex);
++      sparsePoolRefs.emplace(*handle, 1);
++    } catch (const std::bad_alloc&) {
++      reinterpret_cast<hip::GenericAllocation*>(*handle)->release();
++      *handle = nullptr;
++      HIP_RETURN(hipErrorOutOfMemory);
++    }
++  }
++#endif
+   HIP_RETURN(hipSuccess);
+ }
+ 
+@@ -240,6 +337,7 @@
+ 
+ hipError_t hipMemGetAccess(unsigned long long* flags, const hipMemLocation* location, void* ptr) {
+   HIP_INIT_API(hipMemGetAccess, flags, location, ptr);
++  std::lock_guard guard(vmmApiMutex);
+ 
+   if (flags == nullptr || location == nullptr || ptr == nullptr ||
+       location->type != hipMemLocationTypeDevice || location->id >= g_devices.size()) {
+@@ -279,10 +377,23 @@
+ 
+   // All host location types (Host / HostNuma / HostNumaCurrent) use host_context.
+   bool useHostDevice = (prop->location.type != hipMemLocationTypeDevice);
+-  amd::Context* curDevContext = hip::getCurrentDevice()->asContext();
+-  amd::Context* amdContext = useHostDevice ? hip::host_context : curDevContext;
++  amd::Context* amdContext = useHostDevice ? hip::host_context : g_devices[prop->location.id]->asContext();
+   const auto& dev_info = amdContext->devices()[0]->info();
+ 
++  if (dev_info.virtualMemAllocGranularityMinimum_ == 0) { HIP_RETURN(hipErrorNotSupported); }
++#ifdef STRATA_PAL792_WIN32_VMM
++  auto* owner = useHostDevice ? hip::getCurrentDevice() : g_devices[prop->location.id];
++  const bool pal = ::Pal792Clr::Official::UsesPalWin32Vmm(*owner->devices()[0]);
++  if (pal && prop->requestedHandleTypes == hipMemHandleTypeWin32) {
++    if (useHostDevice || prop->type != hipMemAllocationTypePinned || prop->allocFlags.compressionType ||
++        prop->allocFlags.gpuDirectRDMACapable || prop->allocFlags.usage) { HIP_RETURN(hipErrorNotSupported); }
++    const cl_int rc = ::Pal792Clr::Official::QueryWin32VmmSharing(*amdContext->devices()[0]);
++    if (rc == CL_INVALID_OPERATION) { HIP_RETURN(hipErrorNotSupported); }
++    if (rc != CL_SUCCESS) { HIP_RETURN(ConvertCLErrorIntoHIPError(rc)); }
++  } else if (pal && prop->requestedHandleTypes != hipMemHandleTypeNone) {
++    HIP_RETURN(hipErrorNotSupported);
++  }
++#endif
+   if (option == hipMemAllocationGranularityMinimum) {
+     *granularity = dev_info.virtualMemAllocGranularityMinimum_;
+   } else {
+@@ -343,6 +454,14 @@
+   prop.location.id =
+       (location_type == amd::Device::VmmLocationType::kDevice) ? owner_device_id : 0;
+   prop.requestedHandleTypes = shHandleType;
++#ifdef STRATA_PAL792_WIN32_VMM
++  const bool palShared = shHandleType == hipMemHandleTypeWin32 && ::Pal792Clr::Official::UsesPalWin32Vmm(*device);
++  if (palShared) {
++    // OpenSharedHandle selected the current adapter. ROCclr's index can differ
++    // from the public HIP ordinal when the visible devices are reordered.
++    prop.location.id = dev->deviceId();
++  }
++#endif
+ 
+   phys_mem_obj->getUserData().deviceId = dev->deviceId();
+   phys_mem_obj->getUserData().locationType = prop.location.type;
+@@ -352,6 +471,9 @@
+       new hip::GenericAllocation(*phys_mem_obj, alloc_size, prop, true /*is_imported*/);
+   *handle = reinterpret_cast<hipMemGenericAllocationHandle_t>(phys_mem_obj->getUserData().data);
+ 
++#ifdef STRATA_PAL792_WIN32_VMM
++  if (!palShared)
++#endif
+   if (!amd::MemObjMap::FindMemObj(phys_mem_obj->getSvmPtr())) {
+     amd::MemObjMap::AddMemObj(phys_mem_obj->getSvmPtr(), phys_mem_obj);
+   }
+@@ -362,6 +484,7 @@
+ hipError_t hipMemMap(void* ptr, size_t size, size_t offset, hipMemGenericAllocationHandle_t handle,
+                      unsigned long long flags) {
+   HIP_INIT_API(hipMemMap, ptr, size, offset, handle, flags);
++  std::lock_guard guard(vmmApiMutex);
+ 
+   if (ptr == nullptr || handle == nullptr || size == 0 || offset != 0 || flags != 0) {
+     HIP_RETURN(hipErrorInvalidValue);
+@@ -404,6 +527,63 @@
+   HIP_RETURN(hipSuccess);
+ }
+ 
++#ifdef STRATA_PAL792_WIN32_VMM
++static bool validSparseMapEntry(const hipArrayMapInfo& info, size_t deviceCount) {
++  // The HIP SDK defines an ordinal bit mask without restricting it to the stream's device.
++  if (info.flags || info.reserved[0] || info.reserved[1] || !info.deviceBitMask ||
++      (deviceCount < std::numeric_limits<unsigned int>::digits && (info.deviceBitMask >> deviceCount))) {
++    return false;
++  }
++  switch (info.resourceType) {
++    case hipResourceTypeArray:
++      if (info.resource.array == nullptr) return false;
++      break;
++    case hipResourceTypeMipmappedArray:
++      if (info.resource.mipmap.data == nullptr) return false;
++      break;
++    default:
++      return false;
++  }
++  unsigned int layer;
++  switch (info.subresourceType) {
++    case hipArraySparseSubresourceTypeSparseLevel: {
++      const auto& level = info.subresource.sparseLevel;
++      if ((info.resourceType == hipResourceTypeArray && level.level != 0) ||
++          !level.extentWidth || !level.extentHeight || !level.extentDepth) return false;
++      if (info.resourceType == hipResourceTypeMipmappedArray &&
++          (level.level < info.resource.mipmap.min_mipmap_level ||
++           level.level > info.resource.mipmap.max_mipmap_level)) return false;
++      layer = level.layer;
++      break;
++    }
++    case hipArraySparseSubresourceTypeMiptail: {
++      const auto& tail = info.subresource.miptail;
++      const auto maxOffset = std::numeric_limits<unsigned long long>::max() - tail.size;
++      if (!tail.size || tail.offset > maxOffset ||
++          (info.memOperationType == hipMemOperationTypeMap && info.offset > maxOffset)) return false;
++      layer = tail.layer;
++      break;
++    }
++    default:
++      return false;
++  }
++  if (info.resourceType == hipResourceTypeMipmappedArray) {
++    // HIP embeds the mipmap descriptor by value. No driver or allocation handle is accessed.
++    const auto& mip = info.resource.mipmap;
++    const auto layerCount = (mip.flags & hipArrayLayered) ? mip.depth : 1u;
++    if (layer >= layerCount) return false;
++  }
++  switch (info.memOperationType) {
++    case hipMemOperationTypeMap:
++      return info.memHandleType == hipMemHandleTypeGeneric && info.memHandle.memHandle != nullptr;
++    case hipMemOperationTypeUnmap:
++      return info.memHandle.memHandle == nullptr;
++    default:
++      return false;
++  }
++}
++#endif
++
+ hipError_t hipMemMapArrayAsync(hipArrayMapInfo* mapInfoList, unsigned int count,
+                                hipStream_t stream) {
+   HIP_INIT_API(hipMemMapArrayAsync, mapInfoList, count, stream);
+@@ -412,6 +592,69 @@
+     HIP_RETURN(hipErrorInvalidValue);
+   }
+ 
++#ifdef STRATA_PAL792_WIN32_VMM
++  // The per-thread stream token is valid without allocating a queue for an unsupported operation.
++  // For explicit handles, isValid uses the stream registry without dereferencing the object.
++  if (stream != hipStreamPerThread && !hip::isValid(stream)) {
++    HIP_RETURN(hipErrorInvalidValue);
++  }
++  for (unsigned int index = 0; index < count; ++index) {
++    if (!validSparseMapEntry(mapInfoList[index], g_devices.size())) {
++      HIP_RETURN(hipErrorInvalidValue);
++    }
++  }
++  // Only the 2D R32_UINT single-tile operation has a Windows backend.
++  if (count == 1 && mapInfoList->resourceType == hipResourceTypeArray &&
++      mapInfoList->subresourceType == hipArraySparseSubresourceTypeSparseLevel) {
++    const auto& entry = *mapInfoList;
++    auto* array = entry.resource.array;
++    amd::Image* image{};
++    {
++      amd::ScopedLock lock(hipArraySetLock);
++      if (hipArraySet.count(array) && (array->flags & hipArraySparse)) {
++        image = as_amd(static_cast<cl_mem>(array->data))->asImage();
++        image->retain();
++      }
++    }
++    if (image) {
++      struct Release { amd::Image* image; ~Release() { image->release(); } } release{image};
++      auto* queue = hip::getStream(stream);
++      if (!queue || queue->GetCaptureStatus() != hipStreamCaptureStatusNone) {
++        HIP_RETURN(hipErrorNotSupported);
++      }
++      const auto device = queue->DeviceId();
++      const auto& level = entry.subresource.sparseLevel;
++      constexpr auto tile = Pal792Clr::Official::SparseR32TileExtent;
++      if (device < 0 || device >= 32 || image->getUserData().deviceId != device ||
++          entry.deviceBitMask != (1u << device) || level.layer || level.offsetY || level.offsetZ ||
++          level.offsetX % tile || level.offsetX >= image->getWidth() || level.extentWidth != tile ||
++          level.extentHeight != tile || level.extentDepth != 1 || (entry.memOperationType == hipMemOperationTypeUnmap && entry.offset)) {
++        HIP_RETURN(hipErrorInvalidValue);
++      }
++      SparseTileCommand* command{};
++      try {
++        std::lock_guard lock(sparsePoolMutex);
++        amd::Memory* backing{};
++        if (const auto handle = entry.memHandle.memHandle) {
++          if (!sparsePoolRefs.count(handle)) { HIP_RETURN(hipErrorInvalidValue); }
++          auto* alloc = reinterpret_cast<hip::GenericAllocation*>(handle);
++          backing = &alloc->asAmdMemory();
++          constexpr auto bytes = Pal792Clr::Official::SparseTileBytes;
++          if (alloc->GetProperties().location.id != device || entry.offset % bytes ||
++              entry.offset > backing->getSize() || bytes > backing->getSize() - entry.offset) {
++            HIP_RETURN(hipErrorInvalidValue);
++          }
++        }
++        command = new SparseTileCommand(*queue, *image, level.offsetX / tile, backing, entry.offset);
++      } catch (const std::bad_alloc&) { HIP_RETURN(hipErrorOutOfMemory); }
++      command->enqueue();
++      const auto result = command->status();
++      command->release();
++      if (result < CL_COMPLETE) { HIP_RETURN(ConvertCLErrorIntoHIPError(result)); }
++      HIP_RETURN(hipSuccess);
++    }
++  }
++#endif
+   HIP_RETURN(hipErrorNotSupported);
+ }
+ 
+@@ -422,6 +665,13 @@
+     HIP_RETURN(hipErrorInvalidValue);
+   }
+ 
++#ifdef STRATA_PAL792_WIN32_VMM
++  {
++    std::lock_guard lock(sparsePoolMutex);
++    const auto it = sparsePoolRefs.find(handle);
++    if (it != sparsePoolRefs.end() && --it->second == 0) sparsePoolRefs.erase(it);
++  }
++#endif
+   // Re-interpret the ga handle and make sure it is not already released.
+   hip::GenericAllocation* ga = reinterpret_cast<hip::GenericAllocation*>(handle);
+   ga->release();
+@@ -431,6 +681,7 @@
+ 
+ hipError_t hipMemRetainAllocationHandle(hipMemGenericAllocationHandle_t* handle, void* addr) {
+   HIP_INIT_API(hipMemRetainAllocationHandle, handle, addr);
++  std::lock_guard guard(vmmApiMutex);
+ 
+   if (handle == nullptr || addr == nullptr) {
+     HIP_RETURN(hipErrorInvalidValue);
+@@ -453,6 +704,15 @@
+     HIP_RETURN(hipErrorInvalidValue);
+   }
+ 
++#ifdef STRATA_PAL792_WIN32_VMM
++  if (ga->GetProperties().allocFlags.usage == hipMemAllocationUsageTilePool &&
++      ::Pal792Clr::Official::IsWin32VmmPhysical(*phys_mem_obj)) {
++    try {
++      std::lock_guard lock(sparsePoolMutex);
++      ++sparsePoolRefs[ga->asMemGenericAllocationHandle()];
++    } catch (const std::bad_alloc&) { HIP_RETURN(hipErrorOutOfMemory); }
++  }
++#endif
+   ga->retain();
+   *handle = reinterpret_cast<hipMemGenericAllocationHandle_t>(ga);
+ 
+@@ -464,28 +724,23 @@
+ }
+ 
+ static hipError_t ValidateSubBufferCoverage(amd::Memory* vaddr_sub_buffer_obj, size_t range_size) {
+-  // Validate that the requested range size is within the parent sub-buffer bounds.
+-  if (vaddr_sub_buffer_obj == nullptr || (vaddr_sub_buffer_obj->parent() != nullptr &&
+-                                          range_size > (vaddr_sub_buffer_obj->parent()->getSize() -
+-                                                        vaddr_sub_buffer_obj->getOrigin()))) {
++  if (!vaddr_sub_buffer_obj || !vaddr_sub_buffer_obj->parent()) return hipErrorInvalidValue;
++  const auto* reservation = vaddr_sub_buffer_obj->parent();
++  const size_t origin = vaddr_sub_buffer_obj->getOrigin();
++  if (origin > reservation->getSize() || range_size > reservation->getSize() - origin) {
+     return hipErrorInvalidValue;
+   }
+-
+-  address range_end_address =
+-      reinterpret_cast<address>(vaddr_sub_buffer_obj->getSvmPtr()) + range_size;
+-  size_t covered_size = 0;
+-  amd::Memory* current_sub_buffer_obj = vaddr_sub_buffer_obj;
+-  // Validate that the size matches the sum of sub-buffer sizes
+-  while (current_sub_buffer_obj && NextSubBufferPtr(current_sub_buffer_obj) <= range_end_address) {
+-    if (range_size > covered_size &&
+-        range_size < covered_size + current_sub_buffer_obj->getSize()) {
+-      return hipErrorInvalidValue;
+-    }
+-    covered_size += current_sub_buffer_obj->getSize();
+-    current_sub_buffer_obj = amd::MemObjMap::FindMemObj(NextSubBufferPtr(current_sub_buffer_obj));
+-  }
+-  if (covered_size != range_size) {
+-    return hipErrorInvalidValue;
++  auto* view = vaddr_sub_buffer_obj;
++  size_t remaining = range_size;
++  while (remaining) {
++    if (!view || view->parent() != reservation || !view->getUserData().phys_mem_obj ||
++        !view->getSize() || view->getSize() > remaining) return hipErrorInvalidValue;
++    remaining -= view->getSize();
++    if (remaining) {
++      const auto next = NextSubBufferPtr(view);
++      view = amd::MemObjMap::FindMemObj(next);
++      if (!view || view->getSvmPtr() != next) return hipErrorInvalidValue;
++    }
+   }
+ 
+   return hipSuccess;
+@@ -493,6 +748,7 @@
+ 
+ hipError_t hipMemSetAccess(void* ptr, size_t size, const hipMemAccessDesc* desc, size_t count) {
+   HIP_INIT_API(hipMemSetAccess, ptr, size, desc, count);
++  std::lock_guard guard(vmmApiMutex);
+ 
+   if (ptr == nullptr || size == 0 || desc == nullptr || count == 0) {
+     HIP_RETURN(hipErrorInvalidValue);
+@@ -501,11 +757,21 @@
+   // Ensure that the specified size parameter matches the sum of a complete set of
+   // sub-buffers in the range, disallowing partial sub-buffer coverage.
+   amd::Memory* vaddr_sub_obj = amd::MemObjMap::FindMemObj(ptr);
++  if (!vaddr_sub_obj || vaddr_sub_obj->getSvmPtr() != ptr) { HIP_RETURN(hipErrorInvalidValue); }
+   hipError_t status = ValidateSubBufferCoverage(vaddr_sub_obj, size);
+   if (status != hipSuccess) {
+     HIP_RETURN(status);
+   }
+ 
++  struct Grant {
++    amd::Device* dev;
++    amd::Device::VmmAccess access;
++    amd::Device::VmmLocationType location;
++    int node;
++  };
++  std::vector<Grant> grants;
++  if (count > grants.max_size()) { HIP_RETURN(hipErrorInvalidValue); }
++  try { grants.reserve(count); } catch (const std::bad_alloc&) { HIP_RETURN(hipErrorOutOfMemory); }
+   for (size_t desc_idx = 0; desc_idx < count; ++desc_idx) {
+     hipMemLocationType accessLocationType = desc[desc_idx].location.type;
+     if (accessLocationType != hipMemLocationTypeDevice &&
+@@ -543,11 +809,46 @@
+       HIP_RETURN(hipErrorInvalidValue);
+     }
+ 
+-    if (!accessDev->SetMemAccess(ptr, size, access_flags,
+-                                 static_cast<amd::Device::VmmLocationType>(accessLocationType),
+-                                 numaNode)) {
++    grants.push_back({accessDev, access_flags, static_cast<amd::Device::VmmLocationType>(accessLocationType), numaNode});
++  }
++#ifdef STRATA_PAL792_WIN32_VMM
++  struct UndoGrant { amd::Device* dev; void* address; size_t bytes; amd::Device::VmmAccess previous; };
++  std::vector<UndoGrant> undo;
++  // The protection can differ for each neighboring alias. Snapshot a whole
++  // device descriptor before applying it so a later GPU's failure is reversible.
++  if (count > 1 && ::Pal792Clr::Official::UsesPalWin32Vmm(*grants.front().dev)) {
++    try {
++      for (const auto& grant : grants) {
++        if (grant.location != amd::Device::VmmLocationType::kDevice) { HIP_RETURN(hipErrorNotSupported); }
++        auto* view = vaddr_sub_obj;
++        for (size_t remaining = size; remaining; ) {
++          amd::Device::VmmAccess previous;
++          if (!grant.dev->GetMemAccess(view->getSvmPtr(), &previous)) { HIP_RETURN(hipErrorInvalidValue); }
++          undo.push_back({grant.dev, view->getSvmPtr(), view->getSize(), previous});
++          remaining -= view->getSize();
++          if (remaining) view = amd::MemObjMap::FindMemObj(NextSubBufferPtr(view));
++        }
++      }
++    } catch (const std::bad_alloc&) { HIP_RETURN(hipErrorOutOfMemory); }
++  }
++  size_t committed = 0;
++#endif
++  for (const auto& grant : grants) {
++    if (!grant.dev->SetMemAccess(ptr, size, grant.access, grant.location, grant.node)) {
++#ifdef STRATA_PAL792_WIN32_VMM
++      size_t n = undo.empty() ? 0 : committed * (undo.size() / count);
++      while (n) {
++        const auto& restore = undo[--n];
++        if (!restore.dev->SetMemAccess(restore.address, restore.bytes, restore.previous,
++                                       amd::Device::VmmLocationType::kDevice, -1))
++          LogError("Could not restore previous device access");
++      }
++#endif
+       HIP_RETURN(hipErrorInvalidValue);
+     }
++#ifdef STRATA_PAL792_WIN32_VMM
++    ++committed;
++#endif
+   }
+ 
+   HIP_RETURN(hipSuccess);
+@@ -555,12 +856,14 @@
+ 
+ hipError_t hipMemUnmap(void* ptr, size_t size) {
+   HIP_INIT_API(hipMemUnmap, ptr, size);
++  std::lock_guard guard(vmmApiMutex);
+ 
+   if (ptr == nullptr || size == 0) {
+     HIP_RETURN(hipErrorInvalidValue);
+   }
+ 
+   amd::Memory* vaddr_sub_obj = amd::MemObjMap::FindMemObj(ptr);
++  if (!vaddr_sub_obj || vaddr_sub_obj->getSvmPtr() != ptr) { HIP_RETURN(hipErrorInvalidValue); }
+   hipError_t status = ValidateSubBufferCoverage(vaddr_sub_obj, size);
+   if (status != hipSuccess) {
+     HIP_RETURN(status);
+diff --git a/projects/clr/hipamd/src/hip_vm.hpp b/projects/clr/hipamd/src/hip_vm.hpp
+--- a/projects/clr/hipamd/src/hip_vm.hpp
++++ b/projects/clr/hipamd/src/hip_vm.hpp
+@@ -36,8 +36,17 @@
+       : phys_mem_ref_(phys_mem_ref),
+         size_(size),
+         properties_(prop),
+-        is_imported_(is_imported) {}
++        is_imported_(is_imported) {
++    properties_.win32HandleMetaData = nullptr;
++  }
+   ~GenericAllocation() {
++#ifdef STRATA_PAL792_WIN32_VMM
++    // NT-backed objects are held directly by this allocation, outside the SVM registry.
++    if (phys_mem_ref_.isInterop() && (phys_mem_ref_.getMemFlags() & ROCCLR_MEM_PHYMEM)) {
++      phys_mem_ref_.release();
++      return;
++    }
++#endif
+     if (is_imported_ || size_ == 0) {
+       if (amd::MemObjMap::FindMemObj(phys_mem_ref_.getSvmPtr()) == &phys_mem_ref_) {
+         amd::MemObjMap::RemoveMemObj(phys_mem_ref_.getSvmPtr());
+diff --git a/projects/clr/hipamd/src/hiprtc/hiprtc.cpp b/projects/clr/hipamd/src/hiprtc/hiprtc.cpp
+--- a/projects/clr/hipamd/src/hiprtc/hiprtc.cpp
++++ b/projects/clr/hipamd/src/hiprtc/hiprtc.cpp
+@@ -10,6 +10,11 @@
+ 
+ namespace hiprtc {
+ thread_local TlsAggregator tls;
++}
++
++static bool initializeComgr() {
++  std::call_once(amd::Comgr::initialized, amd::Comgr::LoadLib);
++  return amd::Comgr::IsReady();
+ }
+ 
+ const char* hiprtcGetErrorString(hiprtcResult x) {
+@@ -63,6 +68,10 @@
+   if (numHeaders && (headers == nullptr || headerNames == nullptr)) {
+     HIPRTC_RETURN(HIPRTC_ERROR_INVALID_INPUT);
+   }
++  if (!initializeComgr()) {
++    *prog = nullptr;
++    HIPRTC_RETURN(HIPRTC_ERROR_PROGRAM_CREATION_FAILURE);
++  }
+   std::string progName;
+ 
+   if (name) {
+@@ -291,6 +300,10 @@
+     }
+   }
+ 
++  if (!initializeComgr()) {
++    *hip_link_state_ptr = nullptr;
++    HIPRTC_RETURN(HIPRTC_ERROR_LINKING);
++  }
+   std::string name("LinkerProgram");
+   hip::LinkProgram* rtc_link_prog_ptr = new hip::LinkProgram(name);
+   if (!rtc_link_prog_ptr->AddLinkerOptions(num_options, options_ptr, options_vals_pptr)) {

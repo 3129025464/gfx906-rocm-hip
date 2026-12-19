@@ -1,0 +1,37 @@
+namespace amd { bool IsHostcallDevMem() noexcept; }
+@RAW_BODY@
+#include "VirtualMemoryRaw.inl"
+#include "ExtInteropRaw.inl"
+#include "PeerTopologyRaw.inl"
+namespace {
+#include "PeerCopy.inl"
+}
+
+namespace Pal792Clr::Official {
+bool ReadPeerAccess(Pal792Session session, uint32_t source, uint32_t destination,
+                    bool& readable, bool& writable) {
+    readable = false;
+    writable = false;
+    if (source == destination) return false;
+    bool queried = false;
+    const int status = WithSession(session, [&](ResourceState& state) -> int {
+        if (source >= state.count || destination >= state.count) return Pal792BadDevice;
+        Pal::GpuCompatibilityInfo info{};
+        Pal::Result result{};
+        const bool valid = queryPeerPermissions(state.devices[source], state.devices[destination], info, result);
+        // Registration populates the cache, so later copies can skip the query entirely.
+        if (tracePeerCopies())
+            std::fprintf(stderr, "[pal-compat] reader=%u owner=%u result=%d read=%d write=%d\n",
+                         source, destination, static_cast<int>(result),
+                         valid ? int(info.flags.peerTransferRead) : -1,
+                         valid ? int(info.flags.peerTransferWrite) : -1);
+        if (!valid) return Pal792Ok;
+        readable = info.flags.peerTransferRead;
+        writable = info.flags.peerTransferWrite;
+        state.devices[source].peerReadAccess[destination] = readable ? 1 : -1;
+        queried = true;
+        return Pal792Ok;
+    });
+    return status == Pal792Ok && queried;
+}
+} // namespace Pal792Clr::Official

@@ -1,0 +1,64 @@
+--- a/tensilelite/Components/Signature.py
++++ b/tensilelite/Components/Signature.py
+@@ -206,20 +206,26 @@
+         sgprWgZ = 1 if kernel["ProblemType"]["NumIndicesC"] > 2 else 0
+         numSgprToLoad = writer.states.numSgprToLoad + userArgumentsInfo.commonArgsNum
+         writer.states.numSgprPreload = min(numSgprToLoad, writer.states.numSgprPreload)
+-        signature = SignatureBase(kernelName=writer.states.kernelName,
+-                                    kernArgsVersion=kernel["InternalSupportParams"]["KernArgsVersion"],
+-                                    codeObjectVersion=kernel["CodeObjectVersion"],
+-                                    groupSegmentSize=group_segment_size,
+-                                    sgprWorkGroup=(1, 1, sgprWgZ),
+-                                    vgprWorkItem=0,
+-                                    flatWorkGroupSize=(kernel["NumThreads"]),
+-                                    numSgprPreload=writer.states.numSgprPreload)
+-
+-       # General Argument info
+-        signature.addArg(   "Gemm info", SVK.SIG_VALUE, "u32")
+-        signature.addArg("kernel info0", SVK.SIG_VALUE, "u32")
+-        signature.addArg("kernel info1", SVK.SIG_VALUE, "u32")
+-        signature.addArg("numWG",        SVK.SIG_VALUE, "u32")
++
++        def common_signature():
++            signature = SignatureBase(kernelName=writer.states.kernelName,
++                                        kernArgsVersion=kernel["InternalSupportParams"]["KernArgsVersion"],
++                                        codeObjectVersion=kernel["CodeObjectVersion"],
++                                        groupSegmentSize=group_segment_size,
++                                        sgprWorkGroup=(1, 1, sgprWgZ),
++                                        vgprWorkItem=0,
++                                        flatWorkGroupSize=(kernel["NumThreads"]),
++                                        numSgprPreload=writer.states.numSgprPreload)
++
++            # The grouped and ordinary calls share this header.
++            signature.addArg(   "Gemm info", SVK.SIG_VALUE, "u32")
++            signature.addArg("kernel info0", SVK.SIG_VALUE, "u32")
++            signature.addArg("kernel info1", SVK.SIG_VALUE, "u32")
++            signature.addArg("numWG",        SVK.SIG_VALUE, "u32")
++
++            return signature
++
++        signature = common_signature()
+ 
+         srcValueTypeA = getSrcValueType(kernel, True)
+         srcValueTypeB = getSrcValueType(kernel, False)
+@@ -503,6 +509,20 @@
+ 
+         writer.states.userArgsInfo = userArgumentsInfo
+ 
++        # For grouped kernels the matrix buffers and dimensions live in a separate
++        # GPU argument array. ROCm sends a common header and three device pointers.
++        if kernel["ProblemType"]["GroupedGemm"] and kernel["InternalSupportParams"]["UseUniversalArgs"]:
++            signature = common_signature()
++            signature.addArg("DeviceArguments", SVK.SIG_GLOBALBUFFER, "void", "global")
++            signature.addArg("Synchronizer", SVK.SIG_GLOBALBUFFER, "void", "global")
++            if kernel["GlobalSplitU"] == 1 and not isStreamK(kernel):
++                # GSU=1 consumes no auxiliary memory. The upstream caller still passes
++                # the end of the allocation as a sentinel, which is a 64-bit address
++                # value and has zero addressable bytes.
++                signature.addArg("WorkspaceEnd", SVK.SIG_VALUE, "u64")
++            else:
++                signature.addArg("Workspace", SVK.SIG_GLOBALBUFFER, "void", "global")
++
+         self.addOptConfigComment(signature,
+                                 tt=[kernel["ThreadTile0"], kernel["ThreadTile1"]],
+                                 sg=[kernel["SubGroup0"], kernel["SubGroup1"]],

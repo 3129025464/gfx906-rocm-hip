@@ -1,0 +1,17 @@
+{
+  "sdk": {
+    "filename": "therock-dist-linux-gfx908-10.2.0.tar.gz",
+    "url": "https://stable.repo.amd.com/rocm/core/tarball/therock-dist-linux-gfx908-10.2.0.tar.gz",
+    "sha256": "e80a7fe384b8a5fd48958bfd0ada888390bdd2502120e053d421aacfedb14298"
+  },
+  "device-gfx906": {
+    "filename": "rocm_sdk_device_gfx906-10.2.0a20261022-py3-none-linux_x86_64.whl",
+    "url": "https://nightly.repo.amd.com/rocm/core/whl-next/rocm-sdk-device-gfx906/rocm_sdk_device_gfx906-10.2.0a20261022-py3-none-linux_x86_64.whl",
+    "sha256": "861366253edc82b180197053da9f82a5eb3a745707d2d2b2726ed1bc1d1b863f"
+  },
+  "libraries": {
+    "filename": "rocm_sdk_libraries-10.2.0a20261022-py3-none-linux_x86_64.whl",
+    "url": "https://nightly.repo.amd.com/rocm/core/whl-next/rocm-sdk-libraries/rocm_sdk_libraries-10.2.0a20261022-py3-none-linux_x86_64.whl",
+    "sha256": "4b3fb8e92e81d22e25134eaa9af2139570835f006c438a5cb0557649fa2cb3f3"
+  }
+}

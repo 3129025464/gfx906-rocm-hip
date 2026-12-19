@@ -1,0 +1,1 @@
+24-1-1-1x1-6-1-1-2-0x0-1x1-1x1-0-NCHW-FP32-F=ConvBinWinogradRxSf2x3g1:0.252171,0,miopenConvolutionFwdAlgoWinograd;GemmFwd1x1_0_1:0.191633,0,miopenConvolutionFwdAlgoGEMM;ConvBinWinogradRxSf3x2:0.239443,0,miopenConvolutionFwdAlgoWinograd;ConvBinWinogradRxS:0.229183,0,miopenConvolutionFwdAlgoWinograd;ConvAsm1x1U:0.193983,0,miopenConvolutionFwdAlgoDirect

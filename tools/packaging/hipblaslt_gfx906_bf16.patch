@@ -1,0 +1,182 @@
+--- a/tensilelite/Components/MAC_BF16_HPA.py
++++ b/tensilelite/Components/MAC_BF16_HPA.py
+@@ -37,82 +37,29 @@
+               "UseDotInstruction": False,
+               }
+ 
+-    def __call__(self, writer, m, innerUnroll):
++    def __call__(self, writer, tPA, tPB, m, innerUnroll):
++        from rocisa.instruction import VFmaF32, VAndB32, VLShiftLeftB32
+         kernel = writer.states.kernel
+         module = Module("FMA_BF16_HPA")
+-        module.addComment(self.commentHeader())
+-        priority = Component.Priority.find(writer)
+-
+-        vars = {}
+-        vars["m"] = m
+-        vars["ThreadTile0"] = kernel["ThreadTile0"]
+-        vars["ThreadTile0Half"] = kernel["ThreadTile0"] // 2
+-
+-        for iui in range(0, innerUnroll):
+-            vars["iui"] = iui
+-            for blockA in range(kernel["ThreadTileA"]//2-1, -1, -1):
+-                vars["blockA"] = blockA
+-                dst = "v[vgprValuA_X{m}_I{iui}+{blockA}*2+1]".format_map(vars)
+-                src = "v[vgprValuA_X{m}_I{iui}+{blockA}]".format_map(vars)
+-                module.addInst("v_and_b32", dst, "0xffff0000", src, "")
+-                dst = "v[vgprValuA_X{m}_I{iui}+{blockA}*2]".format_map(vars)
+-                module.addInst("v_lshlrev_b32", dst, 16, src, "")
+-            for blockB in range(kernel["ThreadTileB"]//2-1, -1, -1):
+-                vars["blockB"] = blockB
+-                dst = "v[vgprValuB_X{m}_I{iui}+{blockB}*2+1]".format_map(vars)
+-                src = "v[vgprValuB_X{m}_I{iui}+{blockB}]".format_map(vars)
+-                module.addInst("v_and_b32", dst, "0xffff0000", src, "")
+-                dst = "v[vgprValuB_X{m}_I{iui}+{blockB}*2]".format_map(vars)
+-                module.addInst("v_and_b32", dst, 16, src, "")
+-
+-        for block1 in range(0, kernel["ThreadTile1"]//2):
+-            vars["block1"] = block1
+-            for block0 in range(0, kernel["ThreadTile0"]//2):
+-                vars["block0"] = block0
+-                if kernel["ProblemType"]["HighPrecisionAccumulate"]:
+-                    # we treat HighPrecisionAccumulate as expanded packed math
+-                    for iui in range(0, innerUnroll):
+-                        vars["iui"] = iui
+-
+-                        vars["blockA"] = block0 if writer.tPB["tile01Idx"] else block1
+-                        vars["blockB"] = block1 if writer.tPB["tile01Idx"] else block0
+-
+-                        aStr0 = "v[vgprValuA_X{m}_I{iui}+{blockA}*2+0]".format_map(vars)
+-                        aStr1 = "v[vgprValuA_X{m}_I{iui}+{blockA}*2+1]".format_map(vars)
+-                        bStr0 = "v[vgprValuB_X{m}_I{iui}+{blockB}*2+0]".format_map(vars)
+-                        bStr1 = "v[vgprValuB_X{m}_I{iui}+{blockB}*2+1]".format_map(vars)
+-
+-                        cidx = block0*2 + block1*kernel["ThreadTile0"]*2 + 0
+-                        cStr = "v[vgprValuC+{block0}*2+{block1}*{ThreadTile0}*2+0*2+0]".format_map(vars)
+-                        module.addInst("v_fma_f32", cStr, aStr0, bStr0, cStr, "ValuC[%u]" % cidx)
+-
+-                        module.add(priority(writer, 1, "Raise priority while processing macs"))
+-
+-                        aStr = aStr1 if writer.tPB["tile01Idx"] else aStr0
+-                        bStr = bStr0 if writer.tPB["tile01Idx"] else bStr1
+-                        cidx = block0*2 + block1*kernel["ThreadTile0"]*2 + 1
+-                        cStr = "v[vgprValuC+{block0}*2+{block1}*{ThreadTile0}*2+0*2+1]".format_map(vars) # *2 b/c of fp32
+-                        module.addInst("v_fma_f32", cStr, aStr, bStr, cStr, "ValuC[%u]" % cidx)
+-
+-                        aStr = aStr0 if writer.tPB["tile01Idx"] else aStr1
+-                        bStr = bStr1 if writer.tPB["tile01Idx"] else bStr0
+-                        cidx = block0*2 + block1*kernel["ThreadTile0"]*2 + kernel["ThreadTile0"] + 0
+-                        cStr = "v[vgprValuC+{block0}*2+{block1}*{ThreadTile0}*2+{ThreadTile0Half}*2+0]".format_map(vars)
+-                        module.addInst("v_fma_f32", cStr, aStr, bStr, cStr, "ValuC[%u]" % cidx)
+-
+-                        cidx = block0*2 + block1*kernel["ThreadTile0"]*2 + kernel["ThreadTile0"] + 1
+-                        cStr = "v[vgprValuC+{block0}*2+{block1}*{ThreadTile0}*2+{ThreadTile0Half}*2+1]".format_map(vars)
+-                        module.addInst("v_fma_f32", cStr, aStr1, bStr1, cStr, "ValuC[%u]" % cidx)
+-                        """
+-                        ignore this, not quite correct for mixed precision
+-                        D.f[31:16] = S0.f[31:16] * S1.f[31:16] + S2.f[31:16]
+-                        D.f[15:00] = S0.f[15:00] * S1.f[15:00] + S2.f[15:00]
+-                        C[0] = A[0]*B[0]+D[0]
+-                        C[1] = A[1]*B[1]+D[1]
+-                        """
+-                        #module.add(self.getBomb(-13))
+-
+-        module.add(priority(writer, 0, "Reset priority after macs"))
++        tile_a = kernel["ThreadTileA"]
++        tile_b = kernel["ThreadTileB"]
++        temp = writer.vgprPool.checkOut(tile_a + tile_b, "BF16 FP32 inputs")
++        for iui in range(innerUnroll):
++            for tensor, width, offset in (("A", tile_a, 0), ("B", tile_b, tile_a)):
++                for index in range(width):
++                    src = vgpr(f"Valu{tensor}_X{m}_I{iui}+{index // 2}")
++                    dst = vgpr(temp + offset + index)
++                    if index % 2:
++                        module.add(VAndB32(dst=dst, src0="0xffff0000", src1=src))
++                    else:
++                        module.add(VLShiftLeftB32(dst=dst, shiftHex=16, src=src))
++            for y in range(kernel["ThreadTile1"]):
++                for x in range(kernel["ThreadTile0"]):
++                    ai = x if tPB["tile01Idx"] else y
++                    bi = y if tPB["tile01Idx"] else x
++                    acc = vgpr(f"ValuC+{x+y*kernel['ThreadTile0']}")
++                    module.add(VFmaF32(dst=acc, src0=vgpr(temp+ai), src1=vgpr(temp+tile_a+bi), src2=acc))
++        writer.vgprPool.checkIn(temp)
+         return module
+ 
+ #dot2
+--- a/tensilelite/KernelWriter.py
++++ b/tensilelite/KernelWriter.py
+@@ -9144,7 +9144,7 @@
+       vgprIdx += self.states.a.numVgprValu
+ 
+       numVgprValuPackA = 0
+-      if tensorParametersA["bpe"] < 4 and not kernel["UnrollMajorLDSA"] and not kernel["enableLDSTrA"]:
++      if (kernel["EnableMatrixInstruction"] or not kernel["ProblemType"]["DataType"].isBFloat16()) and tensorParametersA["bpe"] < 4 and not kernel["UnrollMajorLDSA"] and not kernel["enableLDSTrA"]:
+         self.states.a.startVgprValuPack = vgprIdx
+         if self.states.lrvwTileA > 1:
+           numVgprValuPackA = ceil(kernel["VectorWidthA"] * tensorParametersA["bpe"] / self.states.bpr) * kernel["MIWaveTileA"] // kernel["VectorWidthA"] * kernel["InnerUnroll"] * self.states.numVgprBuffer * kernel["MIInputPerThreadA"]
+@@ -9184,7 +9184,7 @@
+       self.states.b.startVgprValu = vgprIdx
+       vgprIdx += self.states.b.numVgprValu
+       numVgprValuPackB = 0
+-      if tensorParametersB["bpe"] < 4 and not kernel["UnrollMajorLDSB"] and not kernel["enableLDSTrB"]:
++      if (kernel["EnableMatrixInstruction"] or not kernel["ProblemType"]["DataType"].isBFloat16()) and tensorParametersB["bpe"] < 4 and not kernel["UnrollMajorLDSB"] and not kernel["enableLDSTrB"]:
+         self.states.b.startVgprValuPack = vgprIdx
+         if self.states.lrvwTileB > 1:
+           numVgprValuPackB = ceil(kernel["VectorWidthB"] * tensorParametersB["bpe"] / self.states.bpr) * kernel["MIWaveTileB"] // kernel["VectorWidthB"] * kernel["InnerUnroll"] * self.states.numVgprBuffer * kernel["MIInputPerThreadB"]
+--- a/tensilelite/KernelWriterAssembly.py
++++ b/tensilelite/KernelWriterAssembly.py
+@@ -1533,7 +1533,7 @@
+             if tPA["bpe"] < 4 and not kernel["UnrollMajorLDSA"] and not (kernel["UsePLRPack"] and self.states.numItersPLR):
+               ri = 0
+           ri = 0
+-          if tPA["bpe"] < 4 and not kernel["UnrollMajorLDSA"] and not kernel["enableLDSTrA"]:
++          if (kernel["EnableMatrixInstruction"] or not kernel["ProblemType"]["DataType"].isBFloat16()) and tPA["bpe"] < 4 and not kernel["UnrollMajorLDSA"] and not kernel["enableLDSTrA"]:
+             moduleVgprMacro.add(RegSet("v", "vgprValuA_X0_I0_D0_PACK", "vgprBase", self.states.a.startVgprValuPack - self.states.startVgpr))
+             for bi in range(0,numBiFactor): # buffer indices
+               for iui in range(0, kernel["InnerUnroll"]):
+@@ -1554,7 +1554,7 @@
+                 moduleVgprMacroValuA.add(RegSet("v", "vgprValuA_G%u"%(bi), "vgprValuA_X0_I0_BASE", ri))
+                 ri += self.states.a.numVgprValuPerBlock // 2
+           ri = 0
+-          if tPA["bpe"] < 4 and not kernel["UnrollMajorLDSA"] and not kernel["enableLDSTrA"]:
++          if (kernel["EnableMatrixInstruction"] or not kernel["ProblemType"]["DataType"].isBFloat16()) and tPA["bpe"] < 4 and not kernel["UnrollMajorLDSA"] and not kernel["enableLDSTrA"]:
+             moduleVgprMacro.add(RegSet("v", "vgprValuA_X0_I0_D0_PACK", "vgprBase", self.states.a.startVgprValuPack - self.states.startVgpr))
+             for data in range(1,int(self.states.bpr/tPA["bpeDS"])):
+               for bi in range(0,numBiFactor): # buffer indices
+@@ -1579,7 +1579,7 @@
+             if (tPB["bpe"] < 4 and not kernel["UnrollMajorLDSB"]) and not (kernel["UsePLRPack"] and self.states.numItersPLR):
+               ri = 0
+           ri = 0
+-          if tPB["bpe"] < 4 and not kernel["UnrollMajorLDSB"] and not kernel["enableLDSTrB"]:
++          if (kernel["EnableMatrixInstruction"] or not kernel["ProblemType"]["DataType"].isBFloat16()) and tPB["bpe"] < 4 and not kernel["UnrollMajorLDSB"] and not kernel["enableLDSTrB"]:
+             moduleVgprMacro.add(RegSet("v", "vgprValuB_X0_I0_D0_PACK", "vgprBase", self.states.b.startVgprValuPack - self.states.startVgpr))
+             for bi in range(0,numBiFactor): # buffer indices
+               for iui in range(0, kernel["InnerUnroll"]):
+@@ -1600,7 +1600,7 @@
+                 moduleVgprMacroValuB.add(RegSet("v", "vgprValuB_G%u"%(bi), "vgprValuB_X0_I0_BASE", ri))
+                 ri += self.states.b.numVgprValuPerBlock // 2
+           ri = 0
+-          if tPB["bpe"] < 4 and not kernel["UnrollMajorLDSB"] and not kernel["enableLDSTrB"]:
++          if (kernel["EnableMatrixInstruction"] or not kernel["ProblemType"]["DataType"].isBFloat16()) and tPB["bpe"] < 4 and not kernel["UnrollMajorLDSB"] and not kernel["enableLDSTrB"]:
+             moduleVgprMacro.add(RegSet("v", "vgprValuB_X0_I0_D0_PACK", "vgprBase", self.states.b.startVgprValuPack - self.states.startVgpr))
+             for data in range(1,int(self.states.bpr/tPB["bpeDS"])):
+               for bi in range(0,numBiFactor): # buffer indices
+@@ -7202,7 +7202,7 @@
+     valuVgprAlignment = 8 if self.states.asmCaps["HasVgprMSB"] else 2
+     if self.states.a.numVgprValu > 0 and not kernel["DirectToVgprA"]:
+       numValuA = self.states.a.numVgprValu
+-      if tensorParametersA["bpe"] < 4 and not kernel["UnrollMajorLDSA"] and not kernel["enableLDSTrA"]:
++      if (kernel["EnableMatrixInstruction"] or not kernel["ProblemType"]["DataType"].isBFloat16()) and tensorParametersA["bpe"] < 4 and not kernel["UnrollMajorLDSA"] and not kernel["enableLDSTrA"]:
+         if self.states.lrvwTileA > 1:
+           numVgprValuPackA = ceil(kernel["VectorWidthA"] * tensorParametersA["bpe"] / self.states.bpr) * kernel["MIWaveTileA"] // kernel["VectorWidthA"] * kernel["InnerUnroll"] * self.states.numVgprBuffer * kernel["MIInputPerThreadA"]
+           if self.states.packDTVA:
+@@ -7226,7 +7226,7 @@
+     numVgprValuPackB = 0
+     if self.states.b.numVgprValu > 0 and not kernel["DirectToVgprB"]:
+       numValuB = self.states.b.numVgprValu
+-      if tensorParametersB["bpe"] < 4 and not kernel["UnrollMajorLDSB"] and not kernel["enableLDSTrB"]:
++      if (kernel["EnableMatrixInstruction"] or not kernel["ProblemType"]["DataType"].isBFloat16()) and tensorParametersB["bpe"] < 4 and not kernel["UnrollMajorLDSB"] and not kernel["enableLDSTrB"]:
+         if self.states.lrvwTileB > 1:
+           numVgprValuPackB = ceil(kernel["VectorWidthB"] * tensorParametersB["bpe"] / self.states.bpr) * kernel["MIWaveTileB"] // kernel["VectorWidthB"] * kernel["InnerUnroll"] * self.states.numVgprBuffer * kernel["MIInputPerThreadB"]
+           if self.states.packDTVB:

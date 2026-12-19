@@ -1,0 +1,201 @@
+{
+  "release": "10.2.0",
+  "release_tag": "therock-10.2",
+  "rocm_systems_release_api": "https://api.github.com/repos/ROCm/rocm-systems/releases/tags/therock-10.2",
+  "published_at_utc": "2026-11-18T10:12:40Z",
+  "therock_commit": "9a27442c51d1857d642a0990bdd5de19a55226aa",
+  "rocm_systems_commit": "43fa692e568e65a1fb84f2d1c74415b042839f10",
+  "windows_core_wheel": "https://stable.repo.amd.com/rocm/core/whl-next/rocm-sdk-core/rocm_sdk_core-10.2.0-py3-none-win_amd64.whl",
+  "wheel_manifest_member": "_rocm_sdk_core/share/therock/therock_manifest.json",
+  "wheel_manifest_sha256": "68fb3064a46c7cf8c34eb04f0a520d50ad1851ee37899c52ed6d90a8b647d5fd",
+  "wheel_build_run": "42244835583",
+  "components": [
+    {
+      "path": "projects/clr",
+      "archive": "clr.tar.gz",
+      "archive_url": "https://github.com/ROCm/rocm-systems/releases/download/therock-10.2/clr.tar.gz",
+      "asset_id": 762896754,
+      "size": 2495647,
+      "sha256": "3f73ed3c58c8aad8e734d8c233f35aace432446c6202645c3a2c90323cf56dff",
+      "upstream_git_tree": "f3c4965c860035a491b8e4c3309162158d75a76f",
+      "files": 875,
+      "source_bytes": 15080147
+    },
+    {
+      "path": "projects/hip",
+      "archive": "hip.tar.gz",
+      "archive_url": "https://github.com/ROCm/rocm-systems/releases/download/therock-10.2/hip.tar.gz",
+      "asset_id": 762896747,
+      "size": 4286442,
+      "sha256": "9c50388cdcc345e468a90220887068944e84f3ca924caa106f6ce7e462fafc2c",
+      "upstream_git_tree": "2ac5246b8bcf644e217ad2e95a768fdefc2ee150",
+      "files": 327,
+      "source_bytes": 9222937
+    },
+    {
+      "path": "projects/rocr-runtime",
+      "archive": "rocr-runtime.tar.gz",
+      "archive_url": "https://github.com/ROCm/rocm-systems/releases/download/therock-10.2/rocr-runtime.tar.gz",
+      "asset_id": 762897304,
+      "size": 2773170,
+      "sha256": "2ddd7d534a5137cfc05b8200c2d76690dbf66b69bf66091c899246e96c2ef43b",
+      "upstream_git_tree": "dd7abfaaa7c9e1adba6ea09c3f8bddf51f1f43d8",
+      "files": 781,
+      "source_bytes": 15914667
+    },
+    {
+      "path": "shared/amdgpu-windows-interop",
+      "archive": "amdgpu-windows-interop.tar.gz",
+      "archive_url": "https://github.com/ROCm/rocm-systems/releases/download/therock-10.2/amdgpu-windows-interop.tar.gz",
+      "asset_id": 762897362,
+      "size": 757976,
+      "sha256": "9fae1b66ee02ee15dbc9260a3402d86797ade502f7b126729535f8e3a5d21825",
+      "upstream_git_tree": "033b8adb2ae24206b0908b40af408d6939bbbde1",
+      "files": 274,
+      "source_bytes": 3759739
+    },
+    {
+      "path": "shared/kpack",
+      "archive": "kpack.tar.gz",
+      "archive_url": "https://github.com/ROCm/rocm-systems/releases/download/therock-10.2/kpack.tar.gz",
+      "asset_id": 762897409,
+      "size": 1022656,
+      "sha256": "bba7e7b06cf5eeb6925439aa1272948e573abf85bc93d5d1a969b435b5bcc95e",
+      "upstream_git_tree": "696d8ed654439e620084352987461a1063325180",
+      "files": 158,
+      "source_bytes": 3177180,
+      "expanded_git_lfs_objects": {
+        "test_assets/bundled_binaries/linux/cov5/host_only.exe": {
+          "bytes": 7568,
+          "sha256": "4c98f97edcba241dfca397c01576370ca5bb0b5ef34235ee3539fd448ae0b50e",
+          "git_pointer_blob": "cf8866cda419b2a6ba2e3900b116397b232ffc09"
+        },
+        "test_assets/bundled_binaries/linux/cov5/libhost_only.so": {
+          "bytes": 6384,
+          "sha256": "d9798d32285f1b02b4ef86eb90a1e2aa532ea29e93bb6c8c357a87313e13294e",
+          "git_pointer_blob": "621699f5d4a83e75944b1d95c7fed6a3a08de1fb"
+        },
+        "test_assets/bundled_binaries/linux/cov5/libtest_kernel_multi.so": {
+          "bytes": 30560,
+          "sha256": "bea2432a1e0515cf2d8483f6623ec340f1802303b6be632aa0b062220d293f93",
+          "git_pointer_blob": "a55693589b6a6abdb316cfbb971aefc62727a9e1"
+        },
+        "test_assets/bundled_binaries/linux/cov5/libtest_kernel_single.so": {
+          "bytes": 22240,
+          "sha256": "f53b4d4648c8a9d43fce27ccca3707a5c81e9b1e166e9d1596525278d94daa1b",
+          "git_pointer_blob": "a507c18ea6f1f845bfe8e1421ddf617405b4369c"
+        },
+        "test_assets/bundled_binaries/linux/cov5/libtest_multi_wrapper.so": {
+          "bytes": 29360,
+          "sha256": "f822dd19e7f525740804b38e5ffcf39bdc4e247e291cec8d30e1fe7cd0ef174a",
+          "git_pointer_blob": "611e0d691ea642ac77ee5d5daac4f5ebc7bcb2cd"
+        },
+        "test_assets/bundled_binaries/linux/cov5/libtest_multi_wrapper_with_debug.so": {
+          "bytes": 63376,
+          "sha256": "e80d8e8313388ae41a6c0138eb2fd38f981ca3082d274417f6a40d64c519946a",
+          "git_pointer_blob": "8305466c2a3d0805f5cfc82e186af19fc7d76794"
+        },
+        "test_assets/bundled_binaries/linux/cov5/test_kernel_compressed.exe": {
+          "bytes": 31184,
+          "sha256": "22744c23462611ccfb12ab75b98916ab0494466ae3ebfbb3cc778cd6817c5272",
+          "git_pointer_blob": "8e26bf185a80de2355a24d3548b8e4a56f560dc5"
+        },
+        "test_assets/bundled_binaries/linux/cov5/test_kernel_multi.exe": {
+          "bytes": 31184,
+          "sha256": "46baab47309c73ad163e1744caea37ddc2f344e58cd38250e39d479d4ffb0fcb",
+          "git_pointer_blob": "989f48b7de7dd57d64ce20bc658122d39c5545f6"
+        },
+        "test_assets/bundled_binaries/linux/cov5/test_kernel_single.exe": {
+          "bytes": 22864,
+          "sha256": "eed10847d246a3c1349ae3bd2b3da572208b987a44a592e6443f0f3eb1efa62e",
+          "git_pointer_blob": "984a80ec0441b94bf80d2ba1953f307b066c5cf5"
+        },
+        "test_assets/bundled_binaries/linux/cov5/test_kernel_wide.exe": {
+          "bytes": 56272,
+          "sha256": "323bf4b0ae5d5bc6f471f15a78c4fa923f6d0f3c50faaa701963a529914e443a",
+          "git_pointer_blob": "03e3953005d3afc8d9116fa896b2a18778c8ee32"
+        },
+        "test_assets/bundled_binaries/windows/cov5/host_only.dll": {
+          "bytes": 224768,
+          "sha256": "4a0973c9ede9172cbd1a8de3a8430ab0e5bfff4ae2ffa8bdc78a0f618b032cc7",
+          "git_pointer_blob": "6b2402c7c77f1bad2d0f45d42406e4088ceb5ec5"
+        },
+        "test_assets/bundled_binaries/windows/cov5/host_only.exe": {
+          "bytes": 284160,
+          "sha256": "0d48c15d123cb22e5e5c97d27109f2664b168427968263a7af154573b589d803",
+          "git_pointer_blob": "941c2fc48c67c9848e99065eaf06e7045698416e"
+        },
+        "test_assets/bundled_binaries/windows/cov5/test_kernel_compressed.exe": {
+          "bytes": 133632,
+          "sha256": "a2c629cae573535a09905fd4dd31234b4be9e267f7c52734888037b9b6e1656a",
+          "git_pointer_blob": "6d6134369d95321512b9e68adf96da3da643b8c6"
+        },
+        "test_assets/bundled_binaries/windows/cov5/test_kernel_multi.dll": {
+          "bytes": 129024,
+          "sha256": "610640ef6f1051e4376e15bd32e9851d479f96321a42f9f4e85787ba7097ba2b",
+          "git_pointer_blob": "05d88590a4d46e68a40de65637d55071879b18af"
+        },
+        "test_assets/bundled_binaries/windows/cov5/test_kernel_multi.exe": {
+          "bytes": 133632,
+          "sha256": "98ddde9d6858c4b2fc6187e312b54e296f0e4374b9135d2309bc64fc7e705563",
+          "git_pointer_blob": "fdf8af262c61d554d05ce44f8f872f8e68208850"
+        },
+        "test_assets/bundled_binaries/windows/cov5/test_kernel_single.dll": {
+          "bytes": 120832,
+          "sha256": "e88055991a0d1a3b717ae6a490bbd7de8c8ba513fcfee380e44cd74ee2ea5688",
+          "git_pointer_blob": "3be98bfcb90af71da99359f91c4a90065d6f66db"
+        },
+        "test_assets/bundled_binaries/windows/cov5/test_kernel_single.exe": {
+          "bytes": 125440,
+          "sha256": "9635558d8caf9a8d00849c844622963c26f75e93e943bc1eeb49d7f97aa2e80e",
+          "git_pointer_blob": "cf296430dfc99f95ea9d716d7283b371b219a653"
+        },
+        "test_assets/bundled_binaries/windows/cov5/test_kernel_wide.exe": {
+          "bytes": 158720,
+          "sha256": "9fb1717e2f0cc557913fa9a2ea91d07169f773ecd705b2e55dbe11cca3cdacf5",
+          "git_pointer_blob": "72d1a8bca14f8e2f5850e91d0a07be1f748511b1"
+        },
+        "test_assets/bundled_binaries/windows/cov5/test_multi_wrapper.dll": {
+          "bytes": 115712,
+          "sha256": "8ca2b250673ff66ff6b2f21921e56a489eea6455cba25f9c7f7172fe37d54e36",
+          "git_pointer_blob": "372182f6fdf642828cb651b5d77c9c68e2700ff4"
+        },
+        "test_assets/ccob/ccob_gfx942_sample1.co": {
+          "bytes": 13386,
+          "sha256": "6e027da05faf2f99f60b37391f8c29cf23c58d95abc2b9709a73d314875f8bb6",
+          "git_pointer_blob": "fb17f5a92c613c49e257675d16fa3d653093b54c"
+        },
+        "test_assets/ccob/ccob_gfx942_sample2.co": {
+          "bytes": 12642,
+          "sha256": "5320802f8ea4b0653232d39afcb31db9d093b2abfdda56b1c91f792e0b70ee21",
+          "git_pointer_blob": "c5f89f38f24f1ca65396878ee9632cf145fd8ce0"
+        }
+      }
+    },
+    {
+      "path": "shared/sha256",
+      "archive": "sha256.tar.gz",
+      "archive_url": "https://github.com/ROCm/rocm-systems/releases/download/therock-10.2/sha256.tar.gz",
+      "asset_id": 762897416,
+      "size": 5255,
+      "sha256": "aba0c3137db66769886836c4d91fe5f14d2d82a09d98cb3ea5f87d78944d977c",
+      "upstream_git_tree": "047d92388e9e5c70d4a3de2b9dd56b68cec586dc",
+      "files": 6,
+      "source_bytes": 12826
+    }
+  ],
+  "therock_patches": [
+    {
+      "path": "patches/amd-mainline/rocm-systems/0001-rocr-honor-build-time-hotswap-default.patch",
+      "url": "https://raw.githubusercontent.com/ROCm/TheRock/9a27442c51d1857d642a0990bdd5de19a55226aa/patches/amd-mainline/rocm-systems/0001-rocr-honor-build-time-hotswap-default.patch",
+      "sha256": "261b5d30fbcc0ac08e063ae3f32b57df06c7b8c15041c3f162f061d2a17399a4",
+      "file": "projects/rocr-runtime/runtime/hsa-runtime/core/util/flag.h",
+      "before_git_blob": "dc528ec8c68c8a6269ddbc264016d7d41382d613",
+      "after_git_blob": "9d96c760ddd3895c9a7eee2331644ecd6f9efeb4",
+      "patch_header_original_blob": "778f879f5f43ade8b027a0ff1038d1d574346014",
+      "patch_header_new_blob": "4a389578ce191ca2ab7db820817bec9055091645"
+    }
+  ],
+  "files": 2421,
+  "archive_source_bytes": 47167496
+}
