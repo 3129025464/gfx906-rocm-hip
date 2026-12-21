@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 1200 266" width="1200" height="266" role="img" aria-labelledby="title desc">
+  <title id="title">HIP / ROCm · gfx906</title>
+  <desc id="desc">Shared ROCclr source with separate ROCr and PAL backends for Linux and Windows.</desc>
+  <defs>
+    <linearGradient id="sky" x1="0" x2="1" y1="0" y2="0.35">
+      <stop stop-color="#0b1627"/><stop offset="0.55" stop-color="#101e32"/><stop offset="1" stop-color="#30285d"/>
+    </linearGradient>
+    <linearGradient id="signal" x2="1" y2="0.8"><stop stop-color="#b5a4ff"/><stop offset="1" stop-color="#76d8ff"/></linearGradient>
+    <pattern id="dots" width="22" height="22" patternUnits="userSpaceOnUse"><circle cx="2" cy="2" r="1.3" fill="#c2e1ff" opacity=".14"/></pattern>
+    <clipPath id="bounds"><rect width="1200" height="266" rx="22"/></clipPath>
+    <pattern id="lanes" width="11" height="11" patternUnits="userSpaceOnUse"><rect x="1" y="1" width="8.5" height="8.5" rx="1.5" fill="#b5a4ff"/></pattern>
+    <path id="pins" stroke="#7798b6" stroke-width="4" stroke-linecap="round" d="M-48 -70v9m12 -9v9m12 -9v9m12 -9v9m12 -9v9m12 -9v9m12 -9v9m12 -9v9m12 -9v9"/>
+    <g id="die">
+      <use xlink:href="#pins"/><use xlink:href="#pins" transform="rotate(90)"/><use xlink:href="#pins" transform="rotate(180)"/><use xlink:href="#pins" transform="rotate(270)"/>
+      <rect x="-62" y="-62" width="124" height="124" rx="14" fill="#13263e" stroke="url(#signal)" stroke-width="2.5"/>
+      <rect x="-51" y="-51" width="102" height="102" rx="7" fill="#071628" stroke="#375676"/>
+      <rect x="-44" y="-44" width="88" height="88" fill="url(#lanes)" opacity=".55"/>
+      <path fill="url(#lanes)" d="M-44 0h11v-11h11v-11h11v-11H0v22h11v22h11V0h11v-11h11v33H33v11H22v11H11V33H0V11h-11V0h-11v11h-11v11h-11Z"/>
+      <circle cx="-55" cy="-55" r="2.6" fill="#fff"/>
+    </g>
+  </defs>
+  <g clip-path="url(#bounds)" font-family="Inter, Segoe UI, Arial, sans-serif">
+    <rect width="1200" height="266" fill="url(#sky)"/>
+    <rect x="620" width="580" height="266" fill="url(#dots)"/>
+    <g transform="translate(50 37)" fill="url(#signal)">
+      <path d="M0 11 23 0l23 11-23 11zM0 19l7-3 16 8 16-8 7 3-23 12zM0 28l7-3 16 8 16-8 7 3-23 12z"/>
+    </g>
+    <text x="114" y="65" fill="#c8d8ed" font-size="20" font-weight="650" letter-spacing="3">VEGA 20 <tspan fill="#b5a4ff">/</tspan> RUNTIME</text>
+    <text x="46" y="155" fill="#f4f9ff" font-size="83" letter-spacing="-3.4" font-weight="750">HIP <tspan fill="#b5a4ff">/ ROCm</tspan></text>
+    <text x="50" y="217" fill="#c3d4e9" font-size="27" font-weight="500"><tspan fill="#b5a4ff" font-weight="700">gfx906</tspan><tspan dx="19" fill="#7891ad">/</tspan><tspan dx="19">Shared source  /  Two backends</tspan></text>
+    <g fill="none" stroke="#9085d5" stroke-width="2" opacity=".43">
+      <path d="M625 97h47l23 23h31M653 150h24l17-17h37M620 174h51l26-28h31M689 0v29l40 40M829 0v34l-28 28M717 266v-27l34-34v-26M1152 58h48M1152 75h20l28 28M1152 184h48M1152 202h20l28 28"/>
+      <circle cx="625" cy="97" r="4"/><circle cx="653" cy="150" r="4"/><circle cx="620" cy="174" r="4"/>
+    </g>
+    <path d="M850 120h35q16 0 16-16V86q0-16 16-16h40M885 120q16 0 16 16v44q0 16 16 16h40" stroke="#a995ff" stroke-width="3" fill="none"/>
+    <circle cx="894" cy="120" r="6" fill="#e0d6ff"/>
+    <use xlink:href="#die" x="784" y="120"/>
+    <g text-anchor="middle" font-size="23" font-weight="650" fill="#f4f7ff">
+      <text x="784" y="224">ROCclr</text>
+      <rect x="951" y="25" width="207" height="90" rx="15" fill="#11243a" stroke="#76d8ff" stroke-width="2"/>
+      <text x="1054" y="63" font-size="26">Linux · .so</text><text x="1054" y="94" fill="#8de1ff" font-size="20">ROCr / HSA</text>
+      <rect x="951" y="151" width="207" height="90" rx="15" fill="#171d38" stroke="#b5a4ff" stroke-width="2"/>
+      <text x="1054" y="189" font-size="26">Windows · .dll</text><text x="1054" y="220" fill="#c8bbff" font-size="20">PAL 792</text>
+    </g>
+  </g>
+</svg>

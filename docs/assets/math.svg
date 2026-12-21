@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1160" height="312" viewBox="0 0 1160 312" role="img" aria-labelledby="title desc">
+  <title id="title">数学库配置对照 · 双 Radeon Pro VII</title>
+  <desc id="desc">同一套 12 项数学测试，仅 gfx908 数据通过 2 项，换成 gfx906 数据和主库但未开启 KPACK 通过 8 项，开启 KPACK 后通过 12 项。每格只表示数量。</desc>
+  <!-- Counts from VALIDATION.md, “为什么必须配对数学库”. Blocks are totals, not individual test identities. -->
+  <defs>
+    <rect id="cell" width="44" height="32" rx="6"/>
+    <g id="two"><use xlink:href="#cell"/><use xlink:href="#cell" x="50"/></g>
+    <g id="four"><use xlink:href="#two"/><use xlink:href="#two" x="100"/></g>
+    <g id="eight"><use xlink:href="#four"/><use xlink:href="#four" x="200"/></g>
+    <g id="twelve"><use xlink:href="#eight"/><use xlink:href="#four" x="400"/></g>
+  </defs>
+  <rect x="1" y="1" width="1158" height="310" rx="20" fill="#f3f5fb"/>
+  <g font-family="Segoe UI, Arial, PingFang SC, Microsoft YaHei, sans-serif" fill="#172c44" font-weight="600" font-size="24">
+    <text x="32" y="50">Linux 数学库配置</text>
+    <text x="372" y="50" font-size="22" fill="#51617c">双卡合计 · 每格代表 1 项</text>
+    <text x="1120" y="50" text-anchor="end" font-size="22" fill="#51617c">通过数</text>
+    <path d="M32 70H1126" stroke="#cfd8e8" stroke-width="2"/>
+    <g fill="#dce3f0">
+      <use xlink:href="#twelve" x="372" y="96"/>
+      <use xlink:href="#twelve" x="372" y="164"/>
+    </g>
+    <text x="32" y="120">只有 gfx908 数学数据</text>
+    <use xlink:href="#two" x="372" y="96" fill="#778ba6"/>
+    <text x="32" y="188">gfx906 · KPACK 关闭</text>
+    <use xlink:href="#eight" x="372" y="164" fill="#8475d4"/>
+    <rect x="14" y="217" width="1132" height="62" rx="11" fill="#dcf5ef"/>
+    <text x="32" y="256" fill="#066654">gfx906 · KPACK 开启</text>
+    <use xlink:href="#twelve" x="372" y="232" fill="#007b69"/>
+    <g text-anchor="end" font-weight="700" font-size="27" style="font-variant-numeric:tabular-nums">
+      <text x="1120" y="121">2 / 12</text>
+      <text x="1120" y="189">8 / 12</text>
+      <text x="1120" y="257" fill="#066654">12 / 12</text>
+    </g>
+  </g>
+</svg>

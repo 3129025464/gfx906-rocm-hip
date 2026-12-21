@@ -31,4 +31,4 @@ python build.py --target windows --sdk .\sdk --jobs 8
 | [miopen_gfx906.py](tools/packaging/miopen_gfx906.py) | 准备 MIOpen 数据库。ECC 关闭的本地 FindDB 仅记录 60 CU 设备的一项配置，并非完整算子覆盖。 |
 | [verify_amd_kpacks.py](tools/packaging/verify_amd_kpacks.py) | 检查已准备好的 Windows 数学库中 KPACK 的注册和载入情况，不替代数值验算。 |
 
-每个工具支持 `--help`。这些工具不属于 Linux 构建流程，运行 `build.py` 也不会自动构建整套数学库。本次核对了 Windows 源码树和构建前置生成步骤，尚未在匹配的 Windows SDK 与硬件上完成全量测试。
+每个工具支持 `--help`。这些工具不属于 Linux 构建流程，运行 `build.py` 也不会自动构建整套数学库。已完成 Windows DLL 构建、隔离加载和面向 gfx906 的 HIPRTC 离线编译；Windows gfx906 实机执行尚未验证。见[验收记录](VALIDATION.md)。

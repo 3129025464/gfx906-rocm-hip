@@ -1,4 +1,4 @@
-# 验证记录 · HIP 7.17 / ROCm 10.2 · Source R1
+# 验证记录 · HIP 7.17 / ROCm 10.2
 
 ## Linux：从公开源码重建
 
@@ -34,10 +34,18 @@
 
 这些是本次验证产物的 SHA-256，不作为其他构建的硬性门槛。HIP 和 HIPRTC 的整文件摘要与先前部署构建不同；不声称二进制逐字节复现。上述结果来自这次重建，不包含新一轮整模吞吐测试。[引擎的整模基准](https://github.com/3129025464/gfx906-strata-wave64/blob/main/VALIDATION.md)单独记录。
 
-## Windows：只完成源码与构建准备检查
+## Windows：源码还原与后续 DLL 验证
+
+### 第一轮：构建准备
 
 - 使用 6 份上游源码归档（含本地提供的互操作输入），还原 2430 个文件。文件树 SHA-256 与目标源码一致。核对 zlib 1.3.2、zstd 1.5.7、Vulkan-Headers 1.4.328、WKMI 四项输入。
 - [PrepareBatchSources.py](runtime/port/pal792-official/PrepareBatchSources.py) 的固定输入检查通过，成功生成 `commandqueue.cpp`、`OnlineModules.cpp` 和 `RawResourceOperations.inl`。
 - `build.py --target windows --check` 检测到缺少匹配的 ROCm 10.2 Windows SDK，未继续编译或运行 DLL。没有在 Windows 上重测数学工具、P2P、完整 HIP 一致性或模型性能。
+
+### 配齐 SDK 后：Release 构建、加载与离线编译
+
+- 使用同一套适配源码、PAL 792 和 KPACK 构建了 `amdhip64_7.dll`、`hiprtc0717.dll` 和 `hiprtc-builtins0717.dll`。`amd_comgr0717.dll` 与 `rocm_kpack.dll` 来自配套 SDK，不计入重编译产物。
+- 在独立目录中校验并加载上述 5 个 DLL。HIP 导出 727 项，包含参考 SDK 的 722 项；HIPRTC 导出 142 项，builtins 导出 2 项。导出覆盖不等于 API 语义全部通过。
+- HIPRTC 离线编译输出 `EF_AMDGPU_MACH_AMDGCN_GFX906`，元数据 `wavefront_size=64`。测试工作站实际 GPU 是 `gfx1150`，**未在 Windows 的 gfx906 实卡上执行内核**。未验证该环境下的计算精度、双卡直访和模型吞吐。构建与隔离加载说明见 [Windows 指南](WINDOWS.md)。
 
 本项目不包含完整 ROCm 一致性测试、长期压力验证或不同驱动组合的兼容性认证。外部组件请按各自许可证获取。
